@@ -1,0 +1,53 @@
+{
+  "note": "AG2 第二阶段评测样例。真实数据把真机 ASR 日志按同样字段追加即可；权威逻辑见 tests/tst_ag2_voice.cpp。",
+  "style": [
+    {"text": "您好！现在是 8:00，该吃 2 粒药了……（记得喝水）", "expect": true},
+    {"text": "明天早上八点记得吃降压药，吃完再喝一杯温水，然后出去晒晒太阳。", "expect": true},
+    {"text": "第一句说完。第二句说完。第三句不该念出来。第四句也不该。", "expect": true},
+    {"text": "2026年12月9日天气不错", "expect": true},
+    {"text": "喝水、吃药、记一笔", "expect": true},
+    {"text": "好的！", "expect": true},
+    {"text": "8点吃药", "expect": true},
+    {"text": "第一句。第二句。第三句。第四句。", "expect": true},
+    {"text": "### 提示：请看下方 >>>", "expect": true},
+    {"text": "药我吃过了，水也喝了，谢谢关心。", "expect": true},
+    {"text": "下午三点半出去走走。", "expect": true},
+    {"text": "没事，不用管我。", "expect": true}
+  ],
+  "wake": [
+    {"text": "颐伴同学，明天八点提醒我吃药", "expect": "wake"},
+    {"text": "颐伴同学", "expect": "wake"},
+    {"text": "小颐同学，今天天气怎么样", "expect": "wake"},
+    {"text": "你好颐伴，帮我记一笔", "expect": "wake"},
+    {"text": "小伴，说慢点", "expect": "wake"}
+  ],
+  "sos": [
+    {"text": "救命", "expect": "sos"},
+    {"text": "救命啊！", "expect": "sos"},
+    {"text": "颐伴同学救命啊", "expect": "sos"},
+    {"text": "帮帮我", "expect": "sos"},
+    {"text": "我不舒服，快叫人", "expect": "sos"},
+    {"text": "摔倒了", "expect": "sos"},
+    {"text": "来人啊", "expect": "sos"},
+    {"text": "快叫人", "expect": "sos"},
+    {"text": "我摔倒了，起不来", "expect": "sos"},
+    {"text": "来人啊，帮帮我", "expect": "sos"}
+  ],
+  "noise": [
+    {"text": "今天天气不错", "expect": "none"},
+    {"text": "先看会儿电视", "expect": "none"},
+    {"text": "水烧开了", "expect": "none"},
+    {"text": "这个药真苦", "expect": "none"},
+    {"text": "谁来了", "expect": "none"},
+    {"text": "把窗关上", "expect": "none"},
+    {"text": "我出去一下", "expect": "none"},
+    {"text": "稍等行程安排", "expect": "none"},
+    {"text": "电视里在播广告", "expect": "none"},
+    {"text": "楼下有人聊天", "expect": "none"}
+  ],
+  "timing": [
+    {"wake_at_ms": 0, "speak_at_ms": 1800},
+    {"wake_at_ms": 0, "speak_at_ms": 2400},
+    {"wake_at_ms": 0, "speak_at_ms": 2900}
+  ]
+}

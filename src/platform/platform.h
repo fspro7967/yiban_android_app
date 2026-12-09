@@ -90,6 +90,10 @@ void stopVoiceListening();
 // B2-2：连着灯板时起前台服务保活（connectedDevice 类型，常驻通知），断开时停掉。
 void startConnectionService();
 void stopConnectionService();
+// AG2（第二阶段 S4）：全天候监听的麦克风前台服务（microphone 类型）。
+// 灭屏/切后台时不让系统把麦克风和 Qt 主循环挂起；不需要监听时必须停掉。
+void startListenService();
+void stopListenService();
 // B2-4：是不是 device owner（不是时 startLockTask 会弹"屏幕固定"确认）。
 bool isDeviceOwner();
 

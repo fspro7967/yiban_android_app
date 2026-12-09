@@ -460,6 +460,28 @@ void stopConnectionService()
 #endif
 }
 
+void startListenService()
+{
+#ifdef Q_OS_ANDROID
+    const QJniObject context = activityContext();
+    if (!context.isValid())
+        return;
+    QJniObject::callStaticMethod<void>(kBridge, "startListenService",
+                                       "(Landroid/content/Context;)V", context.object());
+#endif
+}
+
+void stopListenService()
+{
+#ifdef Q_OS_ANDROID
+    const QJniObject context = activityContext();
+    if (!context.isValid())
+        return;
+    QJniObject::callStaticMethod<void>(kBridge, "stopListenService",
+                                       "(Landroid/content/Context;)V", context.object());
+#endif
+}
+
 bool isDeviceOwner()
 {
 #ifdef Q_OS_ANDROID

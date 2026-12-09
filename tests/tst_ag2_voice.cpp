@@ -1,0 +1,124 @@
+#include <QtTest>
+
+#include "keyword_spotter.h"
+#include "voice_config.h"
+#include "voice_text.h"
+
+using namespace VoiceKeyword;
+
+// AG2 第二阶段：播报风格（S5）与本地唤醒/呼救词（S4）的纯逻辑单测。
+// 这些用例锁的是 §7 的验收数字；真机指标（3 米识别率、误唤醒/小时）由
+// tools/ag2_eval.py 配合真机回放另测。
+class TestAg2Voice : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void announcementIsAtMostTwoSentences();
+    void announcementIsAtMostFortyChars();
+    void announcementHasNoSymbolsOrDigits();
+    void numbersAreSpoken();
+    void compliantCheck();
+    void wakeWordNeedsFullMatch();
+    void sosWordWins();
+    void unrelatedSpeechDoesNotWake();
+    void wakeDebounce();
+    void configCandidates();
+};
+
+void TestAg2Voice::announcementIsAtMostTwoSentences()
+{
+    const QString text = QStringLiteral("第一句说完。第二句说完。第三句不该念出来。第四句也不该。");
+    const QString cleaned = VoiceText::clean(text);
+    QCOMPARE(VoiceText::sentenceCount(text), 4);
+    QVERIFY(!cleaned.contains(QStringLiteral("第三句")));
+}
+
+void TestAg2Voice::announcementIsAtMostFortyChars()
+{
+    const QString text = QStringLiteral("明天早上八点记得吃降压药，吃完再喝一杯温水，然后出去晒晒太阳。");
+    const QString cleaned = VoiceText::clean(text);
+    QVERIFY2(cleaned.size() <= 40, qPrintable(QStringLiteral("太长: ") + cleaned));
+}
+
+void TestAg2Voice::announcementHasNoSymbolsOrDigits()
+{
+    const QString text = QStringLiteral("您好！现在是 8:00，该吃 2 粒药了……（记得喝水）");
+    const QString cleaned = VoiceText::clean(text);
+    QCOMPARE(cleaned, VoiceText::normalize(cleaned));
+    for (const QChar c : cleaned)
+        QVERIFY2(!c.isDigit(), qPrintable(cleaned));
+    QVERIFY(VoiceText::compliant(cleaned));
+}
+
+void TestAg2Voice::numbersAreSpoken()
+{
+    QCOMPARE(VoiceText::digitsToChinese(QStringLiteral("8:00")), QStringLiteral("八点"));
+    QCOMPARE(VoiceText::digitsToChinese(QStringLiteral("8:30")), QStringLiteral("八点半"));
+    QCOMPARE(VoiceText::digitsToChinese(QStringLiteral("123")), QStringLiteral("一百二十三"));
+    QCOMPARE(VoiceText::digitsToChinese(QStringLiteral("2026年")), QStringLiteral("二零二六年"));
+}
+
+void TestAg2Voice::compliantCheck()
+{
+    QVERIFY(VoiceText::compliant(QStringLiteral("好的 我会按时提醒您")));
+    QVERIFY(!VoiceText::compliant(QStringLiteral("好的！")));
+    QVERIFY(!VoiceText::compliant(QStringLiteral("8点吃药")));
+    QVERIFY(!VoiceText::compliant(QStringLiteral("第一句。第二句。第三句。")));
+}
+
+void TestAg2Voice::wakeWordNeedsFullMatch()
+{
+    Spotter spotter;
+    spotter.setWakeWord(QStringLiteral("颐伴同学"));
+
+    QCOMPARE(spotter.match(QStringLiteral("颐伴同学，明天八点提醒我吃药")).kind, Kind::Wake);
+    QCOMPARE(spotter.match(QStringLiteral("颐伴同学")).kind, Kind::Wake);
+    // 电视里只是提到名字，不算唤醒。
+    QCOMPARE(spotter.match(QStringLiteral("电视剧里的颐伴同学真有意思")).kind, Kind::None);
+}
+
+void TestAg2Voice::sosWordWins()
+{
+    Spotter spotter;
+    const Result r = spotter.match(QStringLiteral("颐伴同学救命啊"));
+    QCOMPARE(r.kind, Kind::Sos);
+    QCOMPARE(r.word, QStringLiteral("救命"));
+}
+
+void TestAg2Voice::unrelatedSpeechDoesNotWake()
+{
+    Spotter spotter;
+    const QStringList noise {
+        QStringLiteral("今天天气不错"), QStringLiteral("先看会儿电视"),
+        QStringLiteral("水烧开了"),     QStringLiteral("这个药真苦"),
+        QStringLiteral("谁来了"),       QStringLiteral("把窗关上"),
+        QStringLiteral("我出去一下"),   QStringLiteral("稍等行程安排"),
+        QStringLiteral("电视里在播广告"), QStringLiteral("楼下有人聊天"),
+    };
+    for (const QString &text : noise)
+        QCOMPARE(spotter.match(text).kind, Kind::None);
+}
+
+void TestAg2Voice::wakeDebounce()
+{
+    Spotter spotter;
+    QVERIFY(spotter.feed(QStringLiteral("颐伴同学"), 1000).valid());
+    QVERIFY(!spotter.feed(QStringLiteral("颐伴同学"), 1500).valid());
+    QVERIFY(spotter.feed(QStringLiteral("颐伴同学"), 2500).valid());
+    // 呼救词不受 debounce 限制。
+    QCOMPARE(spotter.feed(QStringLiteral("救命"), 2600).kind, Kind::Sos);
+}
+
+void TestAg2Voice::configCandidates()
+{
+    QCOMPARE(VoiceConfig::wakeWordCandidates().size(), 4);
+    QCOMPARE(VoiceConfig::voiceCandidates().size(), 4);
+    QCOMPARE(VoiceConfig::validateRate(0.5), 0.75);
+    QCOMPARE(VoiceConfig::validateRate(0.9), 0.9);
+    QCOMPARE(VoiceConfig::validateRate(1.3), 1.1);
+    QCOMPARE(name(Kind::Sos), QStringLiteral("sos"));
+}
+
+QTEST_GUILESS_MAIN(TestAg2Voice)
+#include "tst_ag2_voice.moc"

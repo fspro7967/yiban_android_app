@@ -8,6 +8,7 @@
 #include "http_client.h"
 #include "platform.h"
 #include "voice_intent.h"
+#include "voice_vm.h"
 #ifdef Q_OS_ANDROID
 #include "alarm_tts.h"   // 离线播报渲染器（src/ 下，仅 Android 编译）
 #endif
@@ -146,6 +147,13 @@ DeviceVM::DeviceVM(QObject *parent)
 
     // B2-9：平台把识别到的原始文本送回（已在主线程），这里做意图判定和业务动作。
     Platform::setVoiceResultListener([this](const QString &text) { onVoiceResult(text); });
+
+    // AG2 第二阶段：所有出声先走 VoiceVM.say() 清洗，再回到 doSpeak() 真正出声。
+    // 这样提醒播报、关怀话术、助手回复共用同一套"≤2句≤40字、不念符号"的口径。
+    connect(VoiceVM::instance(), &VoiceVM::speakText,
+            this, &DeviceVM::doSpeak);
+    connect(VoiceVM::instance(), &VoiceVM::cancelSpeechRequested,
+            this, &DeviceVM::stopSpeaking);
 
     // 启动后先排一次今天剩下的闹钟（AppCore 的 occurrence 是构造完才有的）
     QTimer::singleShot(1500, this, &DeviceVM::rescheduleAlarms);
@@ -692,6 +700,15 @@ void DeviceVM::speak(const QString &text, const QString &tag)
 {
     if (text.trimmed().isEmpty() || !m_voiceEnabled)
         return;
+    // AG2 第二阶段：统一出声出口。夜间安静 / 重复抑制的判定留在这里，
+    // 风格清洗和"播报时不监听"在 VoiceVM.say() 里做一次。
+    VoiceVM::instance()->say(text, tag);
+}
+
+void DeviceVM::doSpeak(const QString &text, const QString &tag)
+{
+    if (text.trimmed().isEmpty() || !m_voiceEnabled)
+        return;
 
     const bool manual = tag.startsWith(QStringLiteral("manual"));
     const bool emergency = tag.startsWith(QStringLiteral("sos"));
@@ -789,6 +806,11 @@ void DeviceVM::onVoiceResult(const QString &text)
         m_voiceListening = false;
         emit voiceListeningChanged();
     }
+
+    // AG2 第二阶段：唤醒词 / 呼救词 / 对话模式先由 VoiceVM 消费。
+    // 呼救词走 ADR-0001 直连 SOS；唤醒词后面的整句话交给 AG1。
+    if (VoiceVM::instance()->onRecognized(text))
+        return;
 
     const VoiceIntent::Intent intent = VoiceIntent::classify(text);
     const qint64 occurrenceId = m_voiceOccurrenceId;

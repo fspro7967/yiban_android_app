@@ -165,3 +165,19 @@ target_link_libraries(tst_voice PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME voice_intent COMMAND tst_voice)
 set_tests_properties(voice_intent PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# AG2 第二阶段：播报风格清洗 + 本地唤醒/呼救词（纯逻辑，无 Android 依赖）。
+qt_add_executable(tst_ag2_voice
+    tst_ag2_voice.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/voice_text.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/voice_text.h
+    ${CMAKE_SOURCE_DIR}/src/voice/keyword_spotter.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/keyword_spotter.h
+    ${CMAKE_SOURCE_DIR}/src/voice/voice_config.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/voice_config.h
+)
+target_include_directories(tst_ag2_voice PRIVATE ${CMAKE_SOURCE_DIR}/src/voice)
+target_link_libraries(tst_ag2_voice PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME ag2_voice COMMAND tst_ag2_voice)
+set_tests_properties(ag2_voice PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

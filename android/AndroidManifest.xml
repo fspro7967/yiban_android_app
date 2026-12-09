@@ -38,6 +38,8 @@
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- AG2 第二阶段 S4：全天候监听的麦克风前台服务（Android 14+ 必须单独声明类型） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- Android 11+ 需要声明服务可见性：TTS 引擎 + 语音识别服务（B2-9） -->
     <queries>
@@ -126,6 +128,15 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- AG2 第二阶段 S4：麦克风前台服务。只保活，识别在 C++ 侧（KWS/ASR）。
+             HW2 rebase 时请只保留自己的 connectedDevice 那几行，别动这里。 -->
+        <service
+            android:name="com.yiban.elder.ListenService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- B2-4：device owner 的 device admin。设成 owner 后 startLockTask 不弹
              "屏幕固定"确认；退出仍走 DeviceVM.exitKiosk() 的看护人通道。 -->

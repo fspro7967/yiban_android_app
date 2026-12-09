@@ -968,6 +968,34 @@ public final class YibanPlatform {
         }
     }
 
+    // ---------------------------------------------------------------- 全天候监听（AG2 第二阶段 S4）
+
+    /** 麦克风前台服务：灭屏后仍可听唤醒词 / 呼救词，且不被系统挂起。 */
+    public static void startListenService(Context ctx) {
+        try {
+            Intent service = new Intent(ctx, ListenService.class);
+            service.setAction(ListenService.ACTION_START);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(service);
+            } else {
+                ctx.startService(service);
+            }
+        } catch (Throwable t) {
+            Log.w("YibanPlatform", "启动麦克风监听服务失败", t);
+        }
+    }
+
+    /** 关掉全天候监听时停止服务，常驻通知随之消失。 */
+    public static void stopListenService(Context ctx) {
+        try {
+            Intent service = new Intent(ctx, ListenService.class);
+            service.setAction(ListenService.ACTION_STOP);
+            ctx.startService(service);
+        } catch (Throwable t) {
+            Log.w("YibanPlatform", "停止麦克风监听服务失败", t);
+        }
+    }
+
     // ---------------------------------------------------------------- 老人机模式
 
     /** device owner 判定：不是 owner 时 startLockTask 会弹"屏幕固定"确认（安全降级）。 */
