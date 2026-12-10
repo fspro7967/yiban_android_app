@@ -1,8 +1,10 @@
 #include <QtTest>
+#include <QSignalSpy>
 
 #include "keyword_spotter.h"
 #include "voice_config.h"
 #include "voice_text.h"
+#include "voice_vm.h"
 
 using namespace VoiceKeyword;
 
@@ -24,6 +26,10 @@ private slots:
     void unrelatedSpeechDoesNotWake();
     void wakeDebounce();
     void configCandidates();
+
+    // AG1×AG2 对话闭环的数据流两端（DeviceVM 里的 connect 只连这两处信号）：
+    void replyFeedsCleanedSpeakText();
+    void recognizedTextEmittedForAgent();
 };
 
 void TestAg2Voice::announcementIsAtMostTwoSentences()
@@ -118,6 +124,42 @@ void TestAg2Voice::configCandidates()
     QCOMPARE(VoiceConfig::validateRate(0.9), 0.9);
     QCOMPARE(VoiceConfig::validateRate(1.3), 1.1);
     QCOMPARE(name(Kind::Sos), QStringLiteral("sos"));
+}
+
+void TestAg2Voice::replyFeedsCleanedSpeakText()
+{
+    // DeviceVM 里接的是 replyReady → VoiceVM.say(reply, "assistant")。
+    // 这条用例锁"回复确实经清洗后才进播报"，且 tag 被保留为 assistant。
+    VoiceVM *vm = VoiceVM::instance();
+    QSignalSpy spy(vm, &VoiceVM::speakText);
+    QVERIFY(spy.isValid());
+
+    vm->say(QStringLiteral("您好！现在是 8:00，该吃 2 粒药了。第二句说完。第三句不该念出来。"),
+            QStringLiteral("assistant"));
+
+    QCOMPARE(spy.count(), 1);
+    const QString spoken = spy.at(0).at(0).toString();
+    QCOMPARE(spy.at(0).at(1).toString(), QStringLiteral("assistant"));
+    QVERIFY(VoiceText::compliant(spoken));
+    QVERIFY(!spoken.contains(QStringLiteral("第三句")));
+    vm->cancelSpeech();
+}
+
+void TestAg2Voice::recognizedTextEmittedForAgent()
+{
+    // DeviceVM 里接的是 utteranceRecognized → AssistantVM.ask()。
+    // 这条用例锁"唤醒词命中的整句话（含唤醒词）原样交给 agent"。
+    VoiceVM *vm = VoiceVM::instance();
+    vm->setWakeWord(QStringLiteral("颐伴同学"));
+    QSignalSpy spy(vm, &VoiceVM::utteranceRecognized);
+    QVERIFY(spy.isValid());
+
+    const QString uttered = QStringLiteral("颐伴同学，今天下午三点提醒我喝水");
+    QVERIFY(vm->onRecognized(uttered));
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(spy.at(0).at(0).toString(), uttered);
+    QCOMPARE(vm->state(), QStringLiteral("thinking"));
+    vm->cancelSpeech();
 }
 
 QTEST_GUILESS_MAIN(TestAg2Voice)

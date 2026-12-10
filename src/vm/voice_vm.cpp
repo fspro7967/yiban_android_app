@@ -217,8 +217,10 @@ bool VoiceVM::onRecognized(const QString &text)
     if (hit.kind == VoiceKeyword::Kind::Wake || m_conversation) {
         m_conversation = false;
         setState(QStringLiteral("thinking"));
-        emit utteranceRecognized(text);
+        // 先起兜底定时器再 emit：agent 未配置时会同步回 failed → say() → stop 定时器，
+        // 反过来（先 emit 再 start）会让兜底定时器在播报开始后被重新拉起。
         m_thinkTimer->start(5000);
+        emit utteranceRecognized(text);
         return true;
     }
 

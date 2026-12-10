@@ -53,8 +53,24 @@ python tools/ag2_eval.py
    拿到 KWS 模型后在 `VoiceVM` 接 `SherpaOnnxCreateKeywordSpotter()` 即可，**冻结签名不变**。
 2. **工位 W6 安静室**：3 人 × 10 次呼救词（≥90%）、2 小时电视剧背景音误唤醒（≤1/h）、
    灭屏 30 分钟唤醒、3 小时功耗。样例日志可直接喂 `tools/ag2_eval.py --cases <日志>.json`。
-3. **AG1 接线**：`utteranceRecognized` → `AssistantVM.ask()`；`replyReady` → `VoiceVM.say()`；
-   把 `VoiceSettingsCard` 挂进管理后台。签名已经冻死，只许追加。
+3. ~~**AG1 接线**：`utteranceRecognized` → `AssistantVM.ask()`；`replyReady` → `VoiceVM.say()`。~~
+   **已接通**（见下）：接线放在 `DeviceVM` 构造里，未改 AG1 的 `AssistantVM` 文件。
+   仍留给 AG1 的只剩：把 `VoiceSettingsCard` 挂进管理后台。签名已经冻死，只许追加。
+
+## 对话闭环（已接通，2026-12-10）
+
+- `DeviceVM` 构造里三条 `connect`：
+  - `VoiceVM::utteranceRecognized` → `AssistantVM::ask()`（识别的一句喂给 agent）
+  - `AssistantVM::replyReady` → `VoiceVM::say(reply, "assistant")`（回复清洗后播报）
+  - `AssistantVM::failed` → `VoiceVM::say(message, "assistant")`（未配置/网络错也念出来，
+    不让它停在 thinking 干等 5 秒兜底）
+- 顺带修正 `VoiceVM::onRecognized()`：`m_thinkTimer->start()` 移到 `emit` 之前。
+  原来先 emit 时，agent 未配置会**同步**回 failed → say() → 停掉定时器，随后 emit 返回又把它重新拉起；
+  调整后兜底定时器只起一次。
+- 新增两条单测（`tst_ag2_voice` 现 14/14）：`replyFeedsCleanedSpeakText`（回复进播报前已清洗、tag 为 assistant）、
+  `recognizedTextEmittedForAgent`（唤醒词整句原样交给 agent）。`ctest` 9/9 全绿。
+- 待 AG1 知会：接线集中在我方 `DeviceVM`，AG1 若也在自己文件里重复连这两根线，
+  会出现一句话问两次；挂设置卡时顺手确认一下。
 
 ## 砍法提示
 

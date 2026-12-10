@@ -1,6 +1,7 @@
 #include "device_vm.h"
 
 #include "app_core.h"
+#include "assistant_vm.h"
 #include "board_vm.h"
 #include "connection_probe.h"
 #include "app_settings.h"
@@ -154,6 +155,21 @@ DeviceVM::DeviceVM(QObject *parent)
             this, &DeviceVM::doSpeak);
     connect(VoiceVM::instance(), &VoiceVM::cancelSpeechRequested,
             this, &DeviceVM::stopSpeaking);
+
+    // AG1 × AG2 对话闭环（原交接点，此处接通）：
+    //   AG2 听懂的一句 → AssistantVM.ask() → replyReady → VoiceVM.say() 清洗 → TTS。
+    // 只连信号，不改 AG1 的 AssistantVM 文件；两侧 facade 的冻结签名都不动。
+    connect(VoiceVM::instance(), &VoiceVM::utteranceRecognized,
+            AssistantVM::instance(), &AssistantVM::ask);
+    connect(AssistantVM::instance(), &AssistantVM::replyReady, this,
+            [](const QString &, const QString &reply) {
+                VoiceVM::instance()->say(reply, QStringLiteral("assistant"));
+            });
+    // 失败（未配置 / 网络错）也念出来，否则会一直停在 thinking 等 5 秒兜底。
+    connect(AssistantVM::instance(), &AssistantVM::failed, this,
+            [](const QString &message) {
+                VoiceVM::instance()->say(message, QStringLiteral("assistant"));
+            });
 
     // 启动后先排一次今天剩下的闹钟（AppCore 的 occurrence 是构造完才有的）
     QTimer::singleShot(1500, this, &DeviceVM::rescheduleAlarms);
