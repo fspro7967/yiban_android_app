@@ -30,6 +30,7 @@ private slots:
     // AG1×AG2 对话闭环的数据流两端（DeviceVM 里的 connect 只连这两处信号）：
     void replyFeedsCleanedSpeakText();
     void recognizedTextEmittedForAgent();
+    void sosEmittedForBoard();
 };
 
 void TestAg2Voice::announcementIsAtMostTwoSentences()
@@ -121,8 +122,16 @@ void TestAg2Voice::configCandidates()
     QCOMPARE(VoiceConfig::wakeWordCandidates().size(), 4);
     QCOMPARE(VoiceConfig::voiceCandidates().size(), 4);
     QCOMPARE(VoiceConfig::validateRate(0.5), 0.75);
-    QCOMPARE(VoiceConfig::validateRate(0.9), 0.9);
+    // W3：默认语速改为 0.85（原来 0.9 与角色卡不符）。
+    QCOMPARE(VoiceConfig::validateRate(0.85), 0.85);
+    QCOMPARE(VoiceConfig::validateRate(0.9), 0.85);
     QCOMPARE(VoiceConfig::validateRate(1.3), 1.1);
+    // W3：发音人 sid 映射 + 样音路径（W6 录样音后直接可用）。
+    QCOMPARE(VoiceConfig::voiceSid(0), 0);
+    QCOMPARE(VoiceConfig::voiceSid(3), 3);
+    QCOMPARE(VoiceConfig::voiceSid(99), 0); // 越界回默认
+    QVERIFY(VoiceConfig::samplePath(0).endsWith(QStringLiteral("voice_0.wav")));
+    QVERIFY(VoiceConfig::samplePath(-1).isEmpty());
     QCOMPARE(name(Kind::Sos), QStringLiteral("sos"));
 }
 
@@ -159,7 +168,23 @@ void TestAg2Voice::recognizedTextEmittedForAgent()
     QCOMPARE(spy.count(), 1);
     QCOMPARE(spy.at(0).at(0).toString(), uttered);
     QCOMPARE(vm->state(), QStringLiteral("thinking"));
+    // W1：识别文字上屏属性同步写入。
+    QCOMPARE(vm->lastRecognized(), uttered.trimmed());
     vm->cancelSpeech();
+}
+
+void TestAg2Voice::sosEmittedForBoard()
+{
+    // W3：呼救词必须直连 SOS（ADR-0001），且灯板状态信号随 state 发出。
+    VoiceVM *vm = VoiceVM::instance();
+    QSignalSpy sos(vm, &VoiceVM::sosWordHeard);
+    QSignalSpy board(vm, &VoiceVM::voiceStateForBoard);
+    QVERIFY(sos.isValid());
+    QVERIFY(board.isValid());
+    QVERIFY(vm->onRecognized(QStringLiteral("救命啊")));
+    QCOMPARE(sos.count(), 1);
+    QCOMPARE(sos.at(0).at(0).toString(), QStringLiteral("救命"));
+    QVERIFY(board.count() >= 1); // 状态切到 idle 时发过灯板信号
 }
 
 QTEST_GUILESS_MAIN(TestAg2Voice)

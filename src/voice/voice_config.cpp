@@ -35,11 +35,31 @@ QStringList VoiceConfig::voiceCandidates()
 
 double VoiceConfig::validateRate(double rate)
 {
+    // 角色卡要求默认 0.85（原来三档默认 0.9 与角色卡不符）。
     if (rate <= 0.8)
         return 0.75;
     if (rate >= 1.0)
         return 1.1;
-    return 0.9;
+    if (rate <= 0.875)
+        return 0.85;
+    return 0.85;
+}
+
+// 4 个角色名 → sherpa 发音人编号（sid）。真实 sid 取决于随模型附带的
+// tokens.txt/speaker 列表；这里先用 0–3 的顺序映射，拿到模型后只改这一处。
+int VoiceConfig::voiceSid(int id)
+{
+    if (id < 0 || id >= voiceCandidates().size())
+        return 0;
+    return id;
+}
+
+// 真人样音路径（W6 录制后直接放进 assets/voice/samples/ 即可试听）。
+QString VoiceConfig::samplePath(int id)
+{
+    if (id < 0 || id >= voiceCandidates().size())
+        return QString();
+    return QStringLiteral("assets/voice/samples/voice_%1.wav").arg(id);
 }
 
 QString VoiceConfig::readString(const QString &key, const QString &fallback) const
@@ -98,7 +118,7 @@ void VoiceConfig::setVoiceId(int id)
 
 double VoiceConfig::speechRate() const
 {
-    return validateRate(readDouble(QStringLiteral("speechRate"), 0.9));
+    return validateRate(readDouble(QStringLiteral("speechRate"), 0.85));
 }
 
 void VoiceConfig::setSpeechRate(double rate)

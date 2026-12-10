@@ -17,12 +17,17 @@ public:
     QString wakeWord() const;
     void setWakeWord(const QString &word);
 
-    // 发音人：0–3 对应 voiceCandidates() 的 4 个候选；逐个由平台层映射到
-    // 系统 TTS 的中文 Voice（见 DeviceVM.chineseVoices()）。
+    // 发音人：0–3 对应 voiceCandidates() 的 4 个候选。
+    // voiceSid() 返回 sherpa 的 speaker id（角色卡要求的 sid 映射），
+    // 0 = 默认发音人；平台层据此选系统 TTS 的中文 Voice。
+    // 4 段真人样音需 W6 工位录制，放到 assets/voice/samples/ 后由 UI 试听，
+    // 代码侧用 samplePath() 统一取路径，拿到文件即可用。
     int voiceId() const;
     void setVoiceId(int id);
+    static int voiceSid(int id);
+    static QString samplePath(int id);
 
-    // 语速：0.75 / 0.9 / 1.1 三档，重启保留。
+    // 语速：0.75（滑）/ 0.85（默认）/ 1.1（快）三档，重启保留。
     double speechRate() const;
     void setSpeechRate(double rate);
 

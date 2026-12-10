@@ -35,6 +35,8 @@ class VoiceVM : public QObject
     Q_PROPERTY(QString voiceId READ voiceId WRITE setVoiceId NOTIFY configChanged)
     Q_PROPERTY(double speechRate READ speechRate WRITE setSpeechRate NOTIFY configChanged)
     Q_PROPERTY(bool listening READ isListening NOTIFY stateChanged)
+    // W1：识别到的文字上屏（设置卡/主界面绑定这一属性，满足"屏幕出现识别文字"）。
+    Q_PROPERTY(QString lastRecognized READ lastRecognized NOTIFY lastRecognizedChanged)
 
 public:
     static VoiceVM *instance();
@@ -48,6 +50,7 @@ public:
     double speechRate() const;
     void setSpeechRate(double rate);
     bool isListening() const { return m_state == QStringLiteral("listening"); }
+    QString lastRecognized() const { return m_lastRecognized; }
 
     // 统一播报出口：清洗 → TTS；播报期间暂停监听。
     Q_INVOKABLE void say(const QString &text, const QString &tag = QStringLiteral("manual"));
@@ -72,7 +75,11 @@ public:
 
 signals:
     void stateChanged();
+    // W2：给 HW2 灯板用的语义化状态（idle/listening/thinking/speaking/off）。
+    // HW2 直接 connect 这个信号驱动灯板图案，不必解析 Q_PROPERTY。
+    void voiceStateForBoard(const QString &state);
     void configChanged();
+    void lastRecognizedChanged();
     // §3.1 冻结签名
     void utteranceRecognized(const QString &text);
     void sosWordHeard(const QString &word);
@@ -87,11 +94,14 @@ private:
     void setState(const QString &state);
     void onSpeakTimer();
     void onThinkTimeout();
+    void resumeListening();  // W1：一句识别/播报结束后重新拉起监听
+    void setLastRecognized(const QString &text);
 
     VoiceConfig *m_config = nullptr;
     VoiceKeyword::Spotter *m_spotter = nullptr;
     QTimer *m_speakTimer = nullptr;
     QTimer *m_thinkTimer = nullptr;
+    QString m_lastRecognized;
     QString m_state = QStringLiteral("idle");
     bool m_conversation = false;
     qint64 m_lastWakeMs = -1;

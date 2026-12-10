@@ -72,6 +72,9 @@ void setSpeechRate(double rate);
 void setSpeechPitch(double pitch);
 // 已安装的离线中文发音人名字（可能为空：系统只有英文引擎）。
 QStringList chineseVoices();
+// AG2 S5：按 sid 选发音人（0–3 对应 VoiceConfig::voiceCandidates 顺序）。
+// 切设置后下一次 speak 生效；Java 侧用 TextToSpeech.setVoice 实现。
+void setVoiceId(int sid);
 // setLanguage(Locale.CHINA) 失败过：没有中文离线引擎，界面应提示。
 bool chineseVoiceMissing();
 

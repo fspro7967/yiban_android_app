@@ -125,6 +125,28 @@ Rectangle {
             AppButton {
                 Layout.fillWidth: true
                 theme: card.theme
+                // W1：持续监听入口——原来没有入口，唤醒词根本没人听。
+                text: VoiceVM.listening ? "停止倾听" : "开始倾听"
+                onClicked: VoiceVM.listening ? VoiceVM.stopListening() : VoiceVM.startListening()
+            }
+
+            AppButton {
+                Layout.fillWidth: true
+                theme: card.theme
+                // W2：按住说话 → 朗读；真机连跑 3 次的入口。
+                text: "按住说话"
+                onPressed: VoiceVM.startConversation()
+                onReleased: { /* 识别回调里自动结束这一轮，见 VoiceVM.onRecognized */ }
+            }
+        }
+
+        RowLayout {
+            width: parent.width
+            spacing: card.theme.gapSmall
+
+            AppButton {
+                Layout.fillWidth: true
+                theme: card.theme
                 text: "试听一句"
                 onClicked: VoiceVM.say("好的，我会按时提醒您。", "manual")
             }
@@ -134,7 +156,9 @@ Rectangle {
                 theme: card.theme
                 role: "label"
                 color: card.theme.inkSoft
-                text: "状态：" + VoiceVM.state
+                // W1：识别文字上屏 + 状态。
+                text: "状态：" + VoiceVM.state + (VoiceVM.lastRecognized
+                      ? "\n听到：" + VoiceVM.lastRecognized : "")
                 wrapMode: Text.WordWrap
             }
         }

@@ -53,6 +53,15 @@ void VoiceVM::setState(const QString &state)
         return;
     m_state = state;
     emit stateChanged();
+    emit voiceStateForBoard(state);  // W2：灯板同步点（HW2 订阅）
+}
+
+void VoiceVM::setLastRecognized(const QString &text)
+{
+    if (m_lastRecognized == text)
+        return;
+    m_lastRecognized = text;
+    emit lastRecognizedChanged();
 }
 
 QString VoiceVM::wakeWord() const
@@ -83,7 +92,8 @@ void VoiceVM::setVoiceId(const QString &voiceId)
     if (id < 0 || id == m_config->voiceId())
         return;
     m_config->setVoiceId(id);
-    // 平台层下一句 speak 时按 voiceId 选中文 Voice（见 DeviceVM）。
+    // W3：切换发音人立即生效（原来只存不应用，设置卡改了没反应）。
+    Platform::setVoiceId(VoiceConfig::voiceSid(id));
     emit configChanged();
 }
 
@@ -108,6 +118,7 @@ void VoiceVM::say(const QString &text, const QString &tag)
         return;
 
     // 播报时不监听：避免把 TTS 自己的声音当成用户说话。
+    // W1：播完由 onSpeakTimer() 恢复监听（原来只停不启，"一直听"只听一句）。
     Platform::stopVoiceListening();
     m_thinkTimer->stop();
     setState(QStringLiteral("speaking"));
@@ -116,6 +127,20 @@ void VoiceVM::say(const QString &text, const QString &tag)
 
     const int durationMs = qBound(1500, cleaned.size() * 200, 15000);
     m_speakTimer->start(durationMs);
+}
+
+void VoiceVM::resumeListening()
+{
+    // W1：只要总开关还开着，播报/思考结束后就把识别重新拉起来。
+    // 系统 SpeechRecognizer 每次只识别一句，必须在这里重新 start，否则
+    // "持续监听"实际只听第一句。
+    if (!m_config->alwaysListening())
+        return;
+    if (Platform::isAndroid()
+            && !Platform::hasPermission(Platform::Permission::Microphone))
+        return;
+    Platform::startVoiceListening();
+    setState(QStringLiteral("listening"));
 }
 
 void VoiceVM::cancelSpeech()
@@ -202,14 +227,24 @@ bool VoiceVM::onRecognized(const QString &text)
     if (text.trimmed().isEmpty())
         return false;
 
+    // W1：识别到的文字上屏（设置卡/主界面绑 VoiceVM.lastRecognized）。
+    setLastRecognized(text.trimmed());
+
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const VoiceKeyword::Result hit = m_spotter->feed(text, now);
 
     // 呼救词：ADR-0001，本地直接进 SOS，不经过 agent。
     if (hit.kind == VoiceKeyword::Kind::Sos) {
         m_thinkTimer->stop();
-        setState(QStringLiteral("idle"));
+        m_speakTimer->stop();
+        // 呼救是最高优先级：灯板立刻切 sos 图案（ADR-0001 永远不砍）。
+        emit voiceStateForBoard(QStringLiteral("sos"));
         emit sosWordHeard(hit.word);
+        // 呼救播报由 DeviceVM 走 sos 播报，之后恢复监听。
+        if (m_config->alwaysListening())
+            QTimer::singleShot(0, this, [this] { resumeListening(); });
+        else
+            setState(QStringLiteral("idle"));
         return true;
     }
 
@@ -217,25 +252,34 @@ bool VoiceVM::onRecognized(const QString &text)
     if (hit.kind == VoiceKeyword::Kind::Wake || m_conversation) {
         m_conversation = false;
         setState(QStringLiteral("thinking"));
+        // W2：角色卡要求超 3 秒就念"嗯，我想想"（原来 5 秒）。
         // 先起兜底定时器再 emit：agent 未配置时会同步回 failed → say() → stop 定时器，
         // 反过来（先 emit 再 start）会让兜底定时器在播报开始后被重新拉起。
-        m_thinkTimer->start(5000);
+        m_thinkTimer->start(3000);
         emit utteranceRecognized(text);
         return true;
     }
 
-    // 背景音里的无关话：什么都不做，继续听（误唤醒计数不增加）。
+    // 背景音里的无关话：不动作，但系统识别器已经停了，必须重新拉起（W1 持续监听）。
+    if (m_config->alwaysListening())
+        QTimer::singleShot(0, this, [this] { resumeListening(); });
     return false;
 }
 
 void VoiceVM::onSpeakTimer()
 {
-    if (m_state == QStringLiteral("speaking"))
-        setState(isListening() ? QStringLiteral("listening") : QStringLiteral("idle"));
+    if (m_state != QStringLiteral("speaking"))
+        return;
+    // 播完恢复监听：全双工模式下继续听下一句（W1 闸门）。
+    if (m_config->alwaysListening())
+        resumeListening();
+    else
+        setState(QStringLiteral("idle"));
 }
 
 void VoiceVM::onThinkTimeout()
 {
     if (m_state == QStringLiteral("thinking"))
+        // W2：角色卡要求超 3 秒就念"嗯，我想想"，原来是 5 秒。
         say(QStringLiteral("嗯，我想想。"), QStringLiteral("manual"));
 }

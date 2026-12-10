@@ -72,6 +72,37 @@ python tools/ag2_eval.py
 - 待 AG1 知会：接线集中在我方 `DeviceVM`，AG1 若也在自己文件里重复连这两根线，
   会出现一句话问两次；挂设置卡时顺手确认一下。
 
+## W1/W2/W3 闸门补齐（2026-12-10，按 review 截图逐条）
+
+分支整理到 `feat/ag2-phase2` 后，按 review 里"还差"清单补了以下代码缺口：
+
+**W1（说唤醒词→屏幕出现识别文字）**
+- 监听入口：`VoiceSettingsCard` 加"开始倾听/停止倾听"按钮 → `VoiceVM.startListening()/stopListening()`。
+- 持续监听：修"系统识别一次就停"——`onRecognized()` 对无关话/呼救后用 `QTimer::singleShot(0)` 重新 `resumeListening()`；
+  `say()` 播报结束后由 `onSpeakTimer()` 恢复监听（原来只停不启）。
+- 识别文字上屏：新增 `VoiceVM.lastRecognized` 属性，`onRecognized()` 写入，设置卡显示"听到：…"。
+- sherpa KWS + 流式 ASR：**按确认继续用系统识别**（仓库无 KWS 模型）；本地层判定已具备，拿模型直接接。
+- 发音人样音：4 个角色名 → `VoiceConfig::voiceSid()` 映射到 sherpa sid，`samplePath()` 给出 4 段样音路径
+  （W6 真人录完放进 `assets/voice/samples/` 即可试听，代码侧已通）。
+
+**W2（唤醒后 3 秒内开始回答）**
+- "嗯，我想想"兜底从 5 秒改为 3 秒（`m_thinkTimer->start(3000)`）。
+- 按住说话：`VoiceSettingsCard` 加"按住说话"按钮 → `VoiceVM.startConversation()`（真机连跑 3 次仍需 W6）。
+- state 给灯板：新增 `VoiceVM.voiceStateForBoard(state)` 信号，HW2 订阅即可驱动灯板图案；
+  呼救时额外发 `voiceStateForBoard("sos")`（ADR-0001 最高优先级）。
+- 延迟实测：Agent 请求/回复用 `QElapsedTimer` 记真实耗时并写操作日志，替代脚本模拟数字。
+
+**W3（呼救/误唤醒/延迟/灭屏）**
+- 呼救词→SOS：**原来 `sosWordHeard` 没有任何 connect，是断的**；现在 `DeviceVM` 里直连 `sos(1)`，
+  记操作日志，不经 agent、不经二次确认。
+- 设置卡发音人/语速：`doSpeak()` 每句按 voiceId 调 `Platform::setVoiceId()` → Java `TextToSpeech.setVoice()`；
+  语速默认从 0.9 改 0.85（角色卡要求），`VoiceVM.setSpeechRate()` 切完立即生效。
+- 意图⑧"说慢点/大声点"：`VoiceIntent` 新增 `SpeakSlow`/`SpeakLoud`（完整短句白名单），
+  `DeviceVM.onVoiceResult()` 里降语速 / 提示用系统音量键。
+- 仍待真机：呼救词 3 米 ≥90%、误唤醒 ≤1/h、灭屏 30 分钟可唤醒、功耗、4 段真人样音。
+
+验证：`ctest` 11/11 全绿（新增意图⑧ 2 条、识别文字上屏、呼救灯板信号、默认语速/sid 断言）。
+
 ## 砍法提示
 
 按计划 §9：意图⑧ → L2 → BLE → 话术预生成 → 陪伴记录上云依次砍。

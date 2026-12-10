@@ -9,12 +9,15 @@
 #include "http_client.h"
 #include "platform.h"
 #include "voice_intent.h"
+#include "voice/voice_config.h"
 #include "voice_vm.h"
 #ifdef Q_OS_ANDROID
 #include "alarm_tts.h"   // 离线播报渲染器（src/ 下，仅 Android 编译）
 #endif
 
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QSharedPointer>
 #include <QNetworkInformation>
 #include <QDebug>
 #include <QJsonArray>
@@ -54,7 +57,9 @@ DeviceVM::DeviceVM(QObject *parent)
     AppSettings *settings = AppSettings::instance();
     m_voiceEnabled = settings->voiceEnabled();
     m_nightQuiet = settings->nightQuiet();
-    m_speechRate = settings->speechRate();
+    // W3：语速以 AG2 的 VoiceConfig 为准（默认 0.85，角色卡要求）。
+    // AppSettings 里的旧值 0.9 只作兼容兜底；两处不同步时设置卡改了不生效。
+    m_speechRate = VoiceConfig::instance()->speechRate();
     m_speechPitch = settings->speechPitch();
     // TTS 可能在 Java 侧先初始化（闹钟服务），这里把持久化的语速/音调同步下去。
     Platform::setSpeechRate(m_speechRate);
@@ -159,10 +164,20 @@ DeviceVM::DeviceVM(QObject *parent)
     // AG1 × AG2 对话闭环（原交接点，此处接通）：
     //   AG2 听懂的一句 → AssistantVM.ask() → replyReady → VoiceVM.say() 清洗 → TTS。
     // 只连信号，不改 AG1 的 AssistantVM 文件；两侧 facade 的冻结签名都不动。
-    connect(VoiceVM::instance(), &VoiceVM::utteranceRecognized,
-            AssistantVM::instance(), &AssistantVM::ask);
+    // W2 延迟实测：记下发出到回复的真实耗时，不再靠脚本模拟的"≤3s 3/3"。
+    // QElapsedTimer 不接受 parent，用 shared_ptr 让两个 lambda 共享同一实例。
+    auto askedAt = QSharedPointer<QElapsedTimer>::create();
+    connect(VoiceVM::instance(), &VoiceVM::utteranceRecognized, this,
+            [askedAt](const QString &text) {
+                askedAt->restart();
+                AssistantVM::instance()->ask(text);
+            });
     connect(AssistantVM::instance(), &AssistantVM::replyReady, this,
-            [](const QString &, const QString &reply) {
+            [askedAt](const QString &, const QString &reply) {
+                const qint64 ms = askedAt->isValid() ? askedAt->elapsed() : -1;
+                AppCore::instance()->logOperation(
+                    QStringLiteral("语音"),
+                    QStringLiteral("Agent 响应耗时 %1ms（目标 ≤3000ms）").arg(ms));
                 VoiceVM::instance()->say(reply, QStringLiteral("assistant"));
             });
     // 失败（未配置 / 网络错）也念出来，否则会一直停在 thinking 等 5 秒兜底。
@@ -170,6 +185,14 @@ DeviceVM::DeviceVM(QObject *parent)
             [](const QString &message) {
                 VoiceVM::instance()->say(message, QStringLiteral("assistant"));
             });
+
+    // W3 / ADR-0001：呼救词本地命中后直连 SOS，不经过 agent、不经过二次确认。
+    // 原来这个信号没有任何 connect——"呼救词→SOS"实际是断的，属安全事故级缺口。
+    connect(VoiceVM::instance(), &VoiceVM::sosWordHeard, this, [this](const QString &word) {
+        AppCore::instance()->logOperation(
+            QStringLiteral("呼救"), QStringLiteral("识别到呼救词「%1」，触发 SOS").arg(word));
+        sos(1);
+    });
 
     // 启动后先排一次今天剩下的闹钟（AppCore 的 occurrence 是构造完才有的）
     QTimer::singleShot(1500, this, &DeviceVM::rescheduleAlarms);
@@ -726,6 +749,10 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
     if (text.trimmed().isEmpty() || !m_voiceEnabled)
         return;
 
+    // W3：原来 doSpeak 根本没读 voiceId，设置卡里换发音人不起作用。
+    // 每句播报前按持久化的 sid 选一次中文 Voice（Java 侧 TextToSpeech.setVoice）。
+    Platform::setVoiceId(VoiceConfig::voiceSid(VoiceConfig::instance()->voiceId()));
+
     const bool manual = tag.startsWith(QStringLiteral("manual"));
     const bool emergency = tag.startsWith(QStringLiteral("sos"));
     // 夜间安静只拦"到点自动播报"：用户主动点的和呼救播报必须出声，
@@ -829,6 +856,21 @@ void DeviceVM::onVoiceResult(const QString &text)
         return;
 
     const VoiceIntent::Intent intent = VoiceIntent::classify(text);
+
+    // 意图⑧：说慢点 / 大声点。这是播报控制，不是提醒动作，单独处理。
+    if (intent == VoiceIntent::Intent::SpeakSlow) {
+        VoiceVM::instance()->setSpeechRate(0.75);
+        emit toast(QStringLiteral("好的，我说慢一点"));
+        speak(QStringLiteral("好的，我说慢一点"), QStringLiteral("manual"));
+        return;
+    }
+    if (intent == VoiceIntent::Intent::SpeakLoud) {
+        // 平台层没有独立的 TTS 音量 API（音量走系统媒体音量），
+        // 用一次 manual 播报把声音带出来，并提示老人按音量键。
+        emit toast(QStringLiteral("按手机侧面的音量键可以调大声音"));
+        speak(QStringLiteral("好的，声音大一点"), QStringLiteral("manual"));
+        return;
+    }
     const qint64 occurrenceId = m_voiceOccurrenceId;
     m_voiceOccurrenceId = 0; // 一次性：连点/迟到的结果不再触发第二次
 

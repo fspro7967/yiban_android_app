@@ -409,6 +409,24 @@ public final class YibanPlatform {
         return out.toString();
     }
 
+    /** AG2 S5：按 sid 选中文发音人（0–3 对应 VoiceConfig 的 4 个角色名）。 */
+    public static void setVoiceId(Context ctx, int sid) {
+        ensureTts(ctx);
+        if (sTts == null || !sTtsReady) return;
+        try {
+            java.util.List<android.speech.tts.Voice> voices = new java.util.ArrayList<>();
+            for (android.speech.tts.Voice v : sTts.getVoices()) {
+                if (v == null || v.getLocale() == null) continue;
+                if (!"zh".equalsIgnoreCase(v.getLocale().getLanguage())) continue;
+                if (!v.isNetworkConnectionRequired()) voices.add(v);
+            }
+            if (voices.isEmpty()) return;
+            int i = Math.max(0, Math.min(sid, voices.size() - 1));
+            sTts.setVoice(voices.get(i));
+        } catch (Exception ignored) {
+        }
+    }
+
     /** setLanguage(Locale.CHINA) 是否失败过（没有中文离线引擎时提示用户）。 */
     public static boolean chineseVoiceMissing(Context ctx) {
         ensureTts(ctx);

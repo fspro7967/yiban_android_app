@@ -9,8 +9,10 @@ namespace VoiceIntent {
 
 enum class Intent {
     Unknown, // 没听清 / 无关话 / 疑问句：不动作
-    Confirm, // 吃了 / 好了 / 喝了：confirm
-    Snooze,  // 等一下 / 待会儿：snooze
+    Confirm,    // 吃了 / 好了 / 喝了：confirm
+    Snooze,     // 等一下 / 待会儿：snooze
+    SpeakSlow,  // 意图⑧：说慢点 / 慢一点 → 降语速
+    SpeakLoud,  // 意图⑧：大声点 / 响一点 → 提音量
 };
 
 // 归一化：去首尾空白、去掉所有标点与空格，只保留汉字/字母/数字。

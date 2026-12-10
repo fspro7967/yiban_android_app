@@ -384,6 +384,20 @@ QStringList chineseVoices()
 #endif
 }
 
+void setVoiceId(int sid)
+{
+#ifdef Q_OS_ANDROID
+    const QJniObject context = activityContext();
+    if (!context.isValid())
+        return;
+    QJniObject::callStaticMethod<void>(kBridge, "setVoiceId",
+                                       "(Landroid/content/Context;I)V",
+                                       context.object(), sid);
+#else
+    Q_UNUSED(sid)
+#endif
+}
+
 bool chineseVoiceMissing()
 {
 #ifdef Q_OS_ANDROID
