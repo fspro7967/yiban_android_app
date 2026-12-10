@@ -16,7 +16,10 @@ Item {
     readonly property var todayNext: ReminderVM.current
     readonly property bool hasToday: todayNext && todayNext.occurrenceId !== undefined
     readonly property var futureNext: ReminderVM.next
-    readonly property bool hasFuture: futureNext && futureNext.occurrenceId !== undefined
+    // 暂停中且今天没有可做的：主卡显示"提醒已暂停"，不显示"全部完成"，
+    // 也不拿明天的提醒来占位（多日暂停时明天那条同样不会响）。
+    readonly property bool pausedIdle: Stub.paused && !hasToday
+    readonly property bool hasFuture: !pausedIdle && futureNext && futureNext.occurrenceId !== undefined
     readonly property var next: hasToday ? todayNext : futureNext
     readonly property bool hasNext: hasToday || hasFuture
     readonly property int planCount: PlanVM.plans.length
@@ -44,7 +47,8 @@ Item {
         var out = []
         for (var i = 0; i < list.length; ++i) {
             var st = list[i].state
-            out.push(st === "confirmed" ? "done" : st === "missed" ? "missed" : "todo")
+            out.push(list[i].paused ? "paused"
+                : st === "confirmed" ? "done" : st === "missed" ? "missed" : "todo")
         }
         return out
     }
@@ -300,10 +304,12 @@ Item {
                     height: heroBody.implicitHeight + page.theme.px(16) * 2
                     theme: page.theme
                     radius: page.theme.radius + page.theme.px(4)
-                    color: !page.hasNext ? page.theme.primarySoft
+                    color: page.pausedIdle ? page.theme.surface
+                        : !page.hasNext ? page.theme.primarySoft
                         : page.due ? page.theme.amberSoft
                         : page.theme.surface
-                    border.color: !page.hasNext ? "#CFE3CA"
+                    border.color: page.pausedIdle ? page.theme.cardLine
+                        : !page.hasNext ? "#CFE3CA"
                         : page.due ? page.theme.amberBar
                         : page.theme.cardLine
 
@@ -324,7 +330,8 @@ Item {
                                 role: "label"
                                 font.weight: Font.Bold
                                 color: page.due ? page.theme.amberInk : page.theme.inkSoft
-                                text: !page.hasNext ? (page.hasPlans ? "今天" : "开始使用")
+                                text: page.pausedIdle ? "暂停中"
+                                    : !page.hasNext ? (page.hasPlans ? "今天" : "开始使用")
                                     : page.due ? "现在该做"
                                     : page.snoozedAhead ? "已推迟到"
                                     : page.hasToday ? "下一条提醒"
@@ -340,7 +347,8 @@ Item {
                                 Layout.preferredHeight: chipRow.implicitHeight + page.theme.px(8)
                                 Layout.preferredWidth: chipRow.implicitWidth + page.theme.px(22)
                                 radius: height / 2
-                                color: !page.hasNext ? page.theme.primary
+                                color: page.pausedIdle ? page.theme.surfaceAlt
+                                    : !page.hasNext ? page.theme.primary
                                     : page.due ? page.theme.amber
                                     : page.theme.surfaceAlt
 
@@ -351,7 +359,7 @@ Item {
 
                                     Icon {
                                         anchors.verticalCenter: parent.verticalCenter
-                                        name: !page.hasNext ? "check" : "clock"
+                                        name: page.pausedIdle ? "pause" : !page.hasNext ? "check" : "clock"
                                         size: page.theme.px(18)
                                         strokeWidth: 2.6
                                         color: chipText.color
@@ -364,9 +372,12 @@ Item {
                                         role: "label"
                                         font.pixelSize: page.theme.px(18)
                                         font.weight: Font.Bold
-                                        color: !page.hasNext || page.due ? "#FFFFFF" : page.theme.inkSoft
+                                        color: (!page.hasNext && !page.pausedIdle) || page.due
+                                            ? "#FFFFFF" : page.theme.inkSoft
                                         wrapMode: Text.NoWrap
                                         text: {
+                                            if (page.pausedIdle)
+                                                return "已暂停"
                                             if (!page.hasNext)
                                                 return page.hasPlans ? "全部完成" : "0 条提醒"
                                             if (page.due)
@@ -409,7 +420,7 @@ Item {
 
                                 Icon {
                                     anchors.centerIn: parent
-                                    name: page.hasPlans ? "check" : "plus"
+                                    name: page.pausedIdle ? "pause" : page.hasPlans ? "check" : "plus"
                                     size: page.theme.px(30)
                                     strokeWidth: 3
                                     color: page.theme.primary
@@ -424,6 +435,7 @@ Item {
                                 font.pixelSize: page.hasNext ? page.theme.px(40) : page.theme.fontHeading
                                 font.weight: Font.Bold
                                 text: page.hasNext && page.next.title !== undefined ? page.next.title
+                                    : page.pausedIdle ? "提醒已暂停"
                                     : (page.hasPlans ? "今天的提醒都完成啦" : "还没有提醒")
                                 wrapMode: Text.WordWrap
                             }
@@ -437,6 +449,7 @@ Item {
                             font.pixelSize: page.theme.px(22)
                             color: page.theme.inkSoft
                             text: page.hasNext && page.next ? (page.next.dose || "")
+                                : page.pausedIdle ? "暂停期间到点不提醒，也不算漏做"
                                 : (page.hasPlans
                                     ? "记得喝水、活动一下，晚上再测一次血压"
                                     : "点下面「提醒」，再点「新建」，添加第一条吃药或喝水提醒。")
@@ -534,6 +547,7 @@ Item {
                                     radius: height / 2
                                     color: modelData === "done" ? page.theme.primary
                                         : modelData === "missed" ? page.theme.danger
+                                        : modelData === "paused" ? page.theme.line
                                         : page.theme.amberBar
                                 }
                             }
@@ -547,7 +561,8 @@ Item {
                                 model: [
                                     { kind: "done", label: "做完", color: page.theme.primary },
                                     { kind: "missed", label: "错过", color: page.theme.danger },
-                                    { kind: "todo", label: "还没做", color: page.theme.amberBar }
+                                    { kind: "todo", label: "还没做", color: page.theme.amberBar },
+                                    { kind: "paused", label: "已暂停", color: page.theme.line }
                                 ]
 
                                 delegate: Row {

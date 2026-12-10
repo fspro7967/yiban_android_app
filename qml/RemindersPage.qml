@@ -43,7 +43,9 @@ Item {
         var out = []
         for (var i = 0; i < list.length; ++i) {
             var st = list[i].state
-            var k = st === "confirmed" ? "done" : st === "missed" ? "missed" : "todo"
+            // 暂停中的提醒单独成组：它们不能完成/推迟，也不进首页的待办数（A.4 口径）。
+            var k = list[i].paused ? "paused"
+                : st === "confirmed" ? "done" : st === "missed" ? "missed" : "todo"
             if (k === kind)
                 out.push(list[i])
         }
@@ -53,6 +55,7 @@ Item {
     readonly property var todoList: pick("todo")
     readonly property var missedList: pick("missed")
     readonly property var doneList: pick("done")
+    readonly property var pausedList: pick("paused")
     property bool upcomingOpen: false
 
     function detailText(item) {
@@ -474,6 +477,81 @@ Item {
                                 iconName: "check"
                                 kind: "secondary"
                                 onClicked: page.confirmItem(missedCard.modelData.occurrenceId)
+                            }
+                        }
+                    }
+                }
+
+                // ------------------------------------------------ 已暂停（看护人开了暂停）
+                SectionTitle {
+                    visible: page.pausedList.length > 0
+                    label: "已暂停"
+                    count: page.pausedList.length
+                    color: page.theme.inkSoft
+                }
+
+                Repeater {
+                    model: page.pausedList
+
+                    delegate: Card {
+                        id: pausedCard
+                        required property var modelData
+
+                        objectName: "pausedCard"
+                        width: list.width
+                        height: pausedColumn.implicitHeight + page.theme.px(14) * 2
+                        theme: page.theme
+
+                        Column {
+                            id: pausedColumn
+                            width: parent.width - page.theme.px(18) * 2
+                            x: page.theme.px(18)
+                            y: page.theme.px(14)
+                            spacing: page.theme.px(6)
+
+                            RowLayout {
+                                width: parent.width
+                                spacing: page.theme.gapSmall
+
+                                Column {
+                                    Layout.fillWidth: true
+                                    spacing: 0
+
+                                    AppText {
+                                        width: parent.width
+                                        theme: page.theme
+                                        role: "label"
+                                        font.weight: Font.Bold
+                                        color: page.theme.inkSoft
+                                        text: Fmt.hhmm(pausedCard.modelData.dueTs)
+                                        wrapMode: Text.NoWrap
+                                    }
+
+                                    AppText {
+                                        width: parent.width
+                                        theme: page.theme
+                                        role: "heading"
+                                        font.weight: Font.Bold
+                                        color: page.theme.inkSoft
+                                        text: pausedCard.modelData.title
+                                        wrapMode: Text.WordWrap
+                                    }
+                                }
+
+                                ManagePill {
+                                    Layout.alignment: Qt.AlignTop
+                                    onClicked: manageSheet.openFor(pausedCard.modelData)
+                                }
+                            }
+
+                            AppText {
+                                width: parent.width
+                                theme: page.theme
+                                role: "label"
+                                font.pixelSize: page.theme.px(19)
+                                color: page.theme.inkSoft
+                                text: "暂停期间不提醒，也不算漏做"
+                                wrapMode: Text.WordWrap
                             }
                         }
                     }

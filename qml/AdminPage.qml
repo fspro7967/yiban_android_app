@@ -31,7 +31,10 @@ Item {
     property int logShown: logPageSize
 
     // 进出后台都留痕。退出用 StackView 的移除通知：页头返回、底部按钮、系统返回键都会走到。
-    Component.onCompleted: LogVM.note("管理", "进入管理后台")
+    Component.onCompleted: {
+        LogVM.note("管理", "进入管理后台")
+        page.syncPauseChoice()
+    }
     StackView.onRemoved: LogVM.note("管理", "退出管理后台")
 
     // 暂停提醒（F1-6，真接口等 B1-2）：几个常用档位，都暂停到那天早上 8 点。
@@ -52,6 +55,28 @@ Item {
         return d.getTime()
     }
 
+    // VM 只存截止时刻，不记得当初点的是哪一档：进页面时按截止时刻反推，
+    // 对不上（比如隔天再进来）就一个都不高亮，免得和"已暂停到 X"那行字打架。
+    function syncPauseChoice() {
+        if (!Stub.paused)
+            return
+        page.pauseChoice = ""
+        for (var i = 0; i < pauseChoices.length; ++i) {
+            if (page.pauseUntilFor(pauseChoices[i].key) === Stub.pausedUntilMs)
+                page.pauseChoice = pauseChoices[i].key
+        }
+    }
+
+    // 停在本页时暂停到期（AppCore onTick 自动恢复）或被别处关掉：反推出来的空档位要回到默认，
+    // 否则"打开后会暂停到 X"那行字有日期、档位按钮却一个都不亮。
+    property Connections pauseWatcher: Connections {
+        target: ReminderVM
+        function onPausedChanged() {
+            if (!Stub.paused && page.pauseChoice === "")
+                page.pauseChoice = "tomorrow"
+        }
+    }
+
     function choosePause(key) {
         page.pauseChoice = key
         if (Stub.paused)
@@ -59,6 +84,8 @@ Item {
     }
 
     function setPaused(on) {
+        if (page.pauseChoice === "")
+            page.pauseChoice = "tomorrow"
         if (on)
             Stub.pauseUntil(page.pauseUntilFor(page.pauseChoice))
         else
@@ -346,7 +373,19 @@ Item {
                             color: page.theme.primaryInk
                             text: (Stub.paused ? "提醒已暂停到 " + Fmt.dayHourText(Stub.pausedUntilMs)
                                                : "打开后会暂停到 " + Fmt.dayHourText(page.pauseUntilFor(page.pauseChoice)))
-                                + "，期间到点不弹、不通知家人、不算漏做，到期自动恢复。"
+                                + "，期间手机到点不弹、不催、不算漏做，到期自动恢复。"
+                            wrapMode: Text.WordWrap
+                        }
+
+                        // 暂停目前只在手机上生效：云端还没有暂停接口，会照常按超时
+                        // 通知家属、记未确认（见接口冻结清单 A.4「已知限制」）。不能让看护人以为全都停了。
+                        AppText {
+                            width: parent.width
+                            visible: Stub.pauseReal
+                            theme: page.theme
+                            role: "label"
+                            color: page.theme.inkSoft
+                            text: "注意：暂停只对这台手机生效，家人看板上仍可能显示「未确认」。"
                             wrapMode: Text.WordWrap
                         }
 

@@ -178,6 +178,12 @@ Item {
                     Notify.info("「" + title + "」已过时，按要求不能补做")
                     return
                 }
+                // 看护人开了暂停：正在响的这条被标 paused，提醒页要跟着收起，不能留着继续催。
+                if (item.paused) {
+                    DeviceVM.stopSpeaking()
+                    screen.close()
+                    return
+                }
                 screen.apply(item)
                 return
             }
