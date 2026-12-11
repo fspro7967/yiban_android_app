@@ -41,6 +41,8 @@ public:
     int pendingCount() const;
 
     Q_INVOKABLE void retrySync();
+    // 陪伴记录立即上传（跳过 30s 防抖）；管理页/单测可用，正常链路走 dialogsChanged。
+    Q_INVOKABLE void uploadCompanionNow();
     Q_INVOKABLE QString eventLogCsv() const; // 调试：导出待同步事件
 
     // 单测注入假客户端用（HttpClient 是抽象接口）。接管所有权。
@@ -64,6 +66,10 @@ private:
     void uploadRecords();
     void uploadRecordDeletes();        // 撤销记录墓碑：DELETE /records/{id}
     void uploadPlans();
+    // 陪伴记录：新对话 30s 防抖，PUT /companion/snapshot 全量覆盖。
+    void scheduleCompanionUpload();
+    void uploadCompanion();
+    void onCompanionReply(int status, const QJsonObject &body);
     void pullState();
     // full = true 时 since=0 拉全量并对账（发现云端硬删除）；否则按游标增量。
     void pullPlans(bool full = false);
@@ -89,6 +95,8 @@ private:
     QTimer m_uploadBackoff;               // 上传失败退避
     QTimer m_recordBackoff;               // 记录上传失败退避
     QTimer m_planBackoff;                 // 计划上传失败退避
+    QTimer m_companionDebounce;           // 陪伴记录：对话结束后 30s 再传
+    QTimer m_companionBackoff;            // 陪伴记录上传失败退避
 
     quint64 m_uploadReq = 0;              // 在途请求 id（0 = 无）
     quint64 m_alarmReq = 0;               // 呼救告警上传（occurrenceId=0 的 SOS 走 /alarm）
@@ -103,6 +111,8 @@ private:
     qint64 m_planId = 0;                  // 在途请求对应的本地 planId
     qint64 m_planRev = 0;                 // 在途请求带上去的 syncRev
     QString m_planOp;                     // create / update / delete
+    quint64 m_companionReq = 0;           // PUT /companion/snapshot 在途请求
+    int m_companionBackoffMs = 0;
     quint64 m_stateReq = 0;
     quint64 m_plansReq = 0;
     bool m_plansReqFull = false;          // 在途的 /plans 是不是全量

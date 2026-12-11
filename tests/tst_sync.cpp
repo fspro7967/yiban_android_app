@@ -134,6 +134,20 @@ public:
         return id;
     }
 
+    quint64 putJson(const QString &path, const QJsonObject &body) override
+    {
+        const quint64 id = ++nextId;
+        puts.append(qMakePair(path, body));
+        if (companionHandler)
+            emit reply(id, companionStatus, companionHandler(body));
+        else
+            emit reply(id, companionStatus, QJsonObject {});
+        return id;
+    }
+
+    std::function<QJsonObject(const QJsonObject &)> companionHandler;
+    int companionStatus = 200;
+    QVector<QPair<QString, QJsonObject>> puts;
     std::function<QJsonObject(const QJsonObject &)> eventsHandler;
     int eventsStatus = 200;
     QJsonObject eventsErrorBody;
@@ -271,6 +285,8 @@ private slots:
     void missingPlansRouteKeepsQueue();
     void hardDeletedPlanRemovedOnManualSync();
     void emptyFullListDeletesNothing();
+    void companionSnapshotUploadedAndCleared();
+    void companion413KeepsMostRecent();
 
 private:
     SyncVM *makeSync(FakeHttpClient **fakeOut);
@@ -1495,6 +1511,81 @@ void TestSync::emptyFullListDeletesNothing()
     vm->retrySync();
     flushAll();
     QVERIFY(!planById(2).isEmpty());
+    delete vm;
+}
+
+void TestSync::companionSnapshotUploadedAndCleared()
+{
+    // 陪伴记录第七路：PUT /companion/snapshot，成功后清掉 AppCore 里的待传对话。
+    AppCore::instance()->resetStorage();
+    AppCore::instance()->setProfile(QStringLiteral("张阿姨"),
+                                    QStringLiteral("王先生"), QStringLiteral("13800005678"));
+    AppCore::instance()->setCompanionDialogs({
+        QVariantMap { { QStringLiteral("ts"), 1796861400000LL },
+                      { QStringLiteral("role"), QStringLiteral("elder") },
+                      { QStringLiteral("text"), QStringLiteral("药还没吃。") } },
+        QVariantMap { { QStringLiteral("ts"), 1796865000000LL },
+                      { QStringLiteral("role"), QStringLiteral("agent") },
+                      { QStringLiteral("text"), QStringLiteral("现在吃吧，我记一下。") } },
+    });
+
+    SyncVM *vm = nullptr;
+    FakeHttpClient *client = nullptr;
+    vm = makeSync(&client);
+    QSignalSpy uploaded(AppCore::instance(), &AppCore::companionUploaded);
+    bool bodyOk = false;
+    client->companionHandler = [&bodyOk](const QJsonObject &body) {
+        bodyOk = !body.value(QLatin1String("device_id")).toString().isEmpty()
+            && body.value(QLatin1String("snapshot_at")).toDouble() > 1e12
+            && body.value(QLatin1String("dialogs")).toArray().size() == 2
+            && body.value(QLatin1String("profile")).toObject()
+                   .value(QLatin1String("name")).toString() == QStringLiteral("张阿姨");
+        return QJsonObject {
+            { QLatin1String("stored_at"), QStringLiteral("2026-12-11T02:00:00Z") },
+            { QLatin1String("dialogs"), 2 },
+            { QLatin1String("unchanged"), false },
+        };
+    };
+
+    vm->uploadCompanionNow();
+    flushAll();
+    QVERIFY(bodyOk);
+    QCOMPARE(client->puts.size(), 1);
+    QVERIFY(client->puts.first().first.startsWith(QStringLiteral("/companion/snapshot?device_id=")));
+    QCOMPARE(uploaded.size(), 1);
+    QCOMPARE(uploaded.first().first().toString(), QStringLiteral("2026-12-11T02:00:00Z"));
+    QVERIFY(AppCore::instance()->companionDialogs().isEmpty());
+    delete vm;
+}
+
+void TestSync::companion413KeepsMostRecent()
+{
+    // 云端 413 说明攒太多：只保留最近 200 条（dialogs[-200:]），不能截最早的。
+    AppCore::instance()->resetStorage();
+    QVariantList dialogs;
+    for (int i = 0; i < 250; ++i) {
+        dialogs.append(QVariantMap {
+            { QStringLiteral("ts"), 1796861400000LL + i },
+            { QStringLiteral("role"), QStringLiteral("elder") },
+            { QStringLiteral("text"), QStringLiteral("第%1句").arg(i) },
+        });
+    }
+    AppCore::instance()->setCompanionDialogs(dialogs);
+    QCOMPARE(AppCore::instance()->companionDialogs().size(), 200);
+
+    SyncVM *vm = nullptr;
+    FakeHttpClient *client = nullptr;
+    vm = makeSync(&client);
+    client->companionStatus = 413;
+    client->companionHandler = [](const QJsonObject &) { return QJsonObject {}; };
+    vm->uploadCompanionNow();
+    flushAll();
+
+    QCOMPARE(client->puts.size(), 1); // 413 后退避，不能在同轮狂发
+    const QVariantList kept = AppCore::instance()->companionDialogs();
+    QCOMPARE(kept.size(), 200);
+    QCOMPARE(kept.last().toMap().value(QStringLiteral("text")).toString(),
+             QStringLiteral("第249句"));
     delete vm;
 }
 

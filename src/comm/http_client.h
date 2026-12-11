@@ -50,6 +50,8 @@ public:
     // 返回 requestId（>0），完成时发 reply 或 failed。
     virtual quint64 postJson(const QString &path, const QJsonObject &body) = 0;
     virtual quint64 getJson(const QString &path, const QUrlQuery &query) = 0;
+    // 陪伴记录全量覆盖（PUT /v1/companion/snapshot）用；重试/回执语义同 postJson。
+    virtual quint64 putJson(const QString &path, const QJsonObject &body) = 0;
     // 记录修订（PATCH /v1/records/{id}）用；重试/回执语义与 postJson 相同。
     virtual quint64 patchJson(const QString &path, const QJsonObject &body) = 0;
     // 计划删除（DELETE /v1/plans/{id}）用；无请求体。
@@ -76,6 +78,7 @@ public:
     bool isOnline() const override { return false; }
     quint64 postJson(const QString &path, const QJsonObject &body) override;
     quint64 getJson(const QString &path, const QUrlQuery &query) override;
+    quint64 putJson(const QString &path, const QJsonObject &body) override;
     quint64 patchJson(const QString &path, const QJsonObject &body) override;
     quint64 deleteJson(const QString &path) override;
 
@@ -104,6 +107,7 @@ public:
     bool isOnline() const override;
     quint64 postJson(const QString &path, const QJsonObject &body) override;
     quint64 getJson(const QString &path, const QUrlQuery &query) override;
+    quint64 putJson(const QString &path, const QJsonObject &body) override;
     quint64 patchJson(const QString &path, const QJsonObject &body) override;
     quint64 deleteJson(const QString &path) override;
 
@@ -117,7 +121,7 @@ private:
         QString path;
         QUrlQuery query;
         QByteArray body;
-        QByteArray verb = "POST"; // GET / POST / PATCH / DELETE
+        QByteArray verb = "POST"; // GET / POST / PUT / PATCH / DELETE
         int attempt = 0;
     };
 

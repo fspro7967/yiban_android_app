@@ -197,6 +197,16 @@ DeviceVM::DeviceVM(QObject *parent)
         sos(1);
     });
 
+    // 陪伴记录上云：AG2 只负责攒 dialogs，这里泵给 AppCore 由 SyncVM 上传；
+    // 上传成功后 AppCore 发 companionUploaded，再回来清 VoiceVM 的本地副本。
+    connect(VoiceVM::instance(), &VoiceVM::dialogsChanged, this, [] {
+        AppCore::instance()->setCompanionDialogs(VoiceVM::instance()->dialogs());
+    });
+    connect(AppCore::instance(), &AppCore::companionUploaded, this, [](const QString &) {
+        VoiceVM::instance()->clearDialogs();
+    });
+    AppCore::instance()->setCompanionDialogs(VoiceVM::instance()->dialogs());
+
     // 启动后先排一次今天剩下的闹钟（AppCore 的 occurrence 是构造完才有的）
     QTimer::singleShot(1500, this, &DeviceVM::rescheduleAlarms);
 

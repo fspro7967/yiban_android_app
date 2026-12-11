@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QUrl>
 #include <QUrlQuery>
 #include <QVariantMap>
 
@@ -136,6 +137,11 @@ SyncVM::SyncVM(QObject *parent)
     connect(&m_recordBackoff, &QTimer::timeout, this, &SyncVM::uploadRecords);
     m_planBackoff.setSingleShot(true);
     connect(&m_planBackoff, &QTimer::timeout, this, &SyncVM::uploadPlans);
+    m_companionDebounce.setSingleShot(true);
+    m_companionDebounce.setInterval(30 * 1000);
+    connect(&m_companionDebounce, &QTimer::timeout, this, &SyncVM::uploadCompanion);
+    m_companionBackoff.setSingleShot(true);
+    connect(&m_companionBackoff, &QTimer::timeout, this, &SyncVM::uploadCompanion);
 
     AppCore *core = AppCore::instance();
     // 队列投递：ack 回调里 markEventsSynced 会再发 eventsChanged，
@@ -150,6 +156,14 @@ SyncVM::SyncVM(QObject *parent)
     connect(core, &AppCore::plansChanged, this, &SyncVM::uploadPlans,
             Qt::QueuedConnection);
     connect(core, &AppCore::plansChanged, this, &SyncVM::syncChanged);
+    // 陪伴记录：VoiceVM 攒好对话后经 AppCore 泵过来，30s 防抖上传。
+    connect(core, &AppCore::companionDialogsChanged, this,
+            &SyncVM::scheduleCompanionUpload, Qt::QueuedConnection);
+    // 启动时 VoiceVM 可能已从 QSettings 恢复对话；等本轮构造完再排一次。
+    QTimer::singleShot(0, this, [this] {
+        if (!AppCore::instance()->companionDialogs().isEmpty())
+            scheduleCompanionUpload();
+    });
     // pendingCount 挂在 syncChanged 上：事件入队/ack、记录增改都要刷新，
     // 否则离线时按 SOS、记一杯水，管理页的"待上传"数字不动。
     connect(core, &AppCore::eventsChanged, this, &SyncVM::syncChanged);
@@ -199,9 +213,11 @@ void SyncVM::onOnlineChanged()
     m_uploadBackoff.stop();
     m_recordBackoff.stop();
     m_planBackoff.stop();
+    m_companionBackoff.stop();
     m_backoffMs = 0;
     m_recordBackoffMs = 0;
     m_planBackoffMs = 0;
+    m_companionBackoffMs = 0;
     cycle();
 }
 
@@ -215,6 +231,10 @@ void SyncVM::heartbeat()
         uploadRecords();
     if (!m_recordBackoff.isActive())
         uploadRecordDeletes();
+    // 陪伴记录兜底：断网期间攒下的对话在恢复后由 onOnlineChanged 冲，
+    // 这里只负责防抖/退避都过期后的补传，不会每 15s 重复上传同样的内容。
+    if (!m_companionDebounce.isActive() && !m_companionBackoff.isActive())
+        uploadCompanion();
     pullState();
 }
 
@@ -223,7 +243,7 @@ QString SyncVM::computeState() const
     if (!canSync())
         return QStringLiteral("offline");
     if (m_uploadReq || m_alarmReq || m_recordReq || m_recordDeleteReq
-        || m_planReq || m_stateReq || m_plansReq)
+        || m_planReq || m_companionReq || m_stateReq || m_plansReq)
         return QStringLiteral("syncing");
     if (m_failed)
         return QStringLiteral("error");
@@ -288,6 +308,7 @@ void SyncVM::cycle()
     uploadPending();
     uploadRecords();
     uploadRecordDeletes();
+    uploadCompanionNow(); // 手动同步/重连：陪伴记录不强等 30s 防抖
     pullState();
     pullPlans(true); // 手动同步/重连：拉全量对账，云端删掉的计划这里能发现
 }
@@ -423,6 +444,68 @@ void SyncVM::uploadPlans()
         m_planReq = m_http->deleteJson(path);
     else
         m_planReq = m_http->patchJson(path, planToServer(plan));
+    emit syncChanged();
+}
+
+void SyncVM::scheduleCompanionUpload()
+{
+    if (AppCore::instance()->companionDialogs().isEmpty() || m_companionReq)
+        return;
+    // 一轮对话结束后攒 30s 再传：每句话都全量序列化 dialogs 太浪费。
+    m_companionDebounce.start();
+}
+
+void SyncVM::uploadCompanionNow()
+{
+    m_companionDebounce.stop();
+    m_companionBackoff.stop();
+    m_companionBackoffMs = 0;
+    uploadCompanion();
+}
+
+void SyncVM::uploadCompanion()
+{
+    if (m_companionReq || m_companionBackoff.isActive() || !canSync())
+        return;
+    AppCore *core = AppCore::instance();
+    if (core->companionDialogs().isEmpty())
+        return;
+
+    const QString deviceId = AppSettings::instance()->deviceId();
+    const QVariantMap snap = core->companionSnapshot(deviceId);
+    const QString path = QStringLiteral("/companion/snapshot?device_id=%1")
+                             .arg(QString::fromUtf8(QUrl::toPercentEncoding(deviceId)));
+    m_companionReq = m_http->putJson(path, QJsonObject::fromVariantMap(snap));
+    AppCore::instance()->logOperation(
+        QStringLiteral("陪伴记录"),
+        QStringLiteral("上传 %1 句对话（%2）").arg(core->companionDialogs().size()).arg(deviceId));
+    emit syncChanged();
+}
+
+void SyncVM::onCompanionReply(int status, const QJsonObject &body)
+{
+    m_companionReq = 0;
+    AppCore *core = AppCore::instance();
+    if (status >= 200 && status < 300) {
+        const QString storedAt = body.value(QLatin1String("stored_at")).toString();
+        core->markCompanionUploaded(storedAt); // unchanged:true 一样算成功
+        m_companionBackoffMs = 0;
+        noteSuccess();
+    } else if (status == 401) {
+        onUnauthorized();
+    } else if (status == 413) {
+        // 云端明确说攒太多：保留最近 200 条，立刻退避一秒重试。
+        const QVariantList kept = core->companionDialogs();
+        core->setCompanionDialogs(kept.mid(qMax(0, kept.size() - 200)));
+        m_companionBackoffMs = 1000;
+        m_companionBackoff.start(m_companionBackoffMs);
+        m_failed = true;
+    } else {
+        m_companionBackoffMs = m_companionBackoffMs <= 0 ? 1000
+            : qMin(kMaxBackoffMs, m_companionBackoffMs * 2);
+        m_companionBackoff.start(m_companionBackoffMs);
+        m_failed = true;
+    }
     emit syncChanged();
 }
 
@@ -599,6 +682,10 @@ void SyncVM::onReply(quint64 requestId, int status, const QJsonObject &body)
         return;
     const bool ok = status >= 200 && status < 300;
 
+    if (requestId == m_companionReq) {
+        onCompanionReply(status, body);
+        return;
+    }
     if (requestId == m_recordReq) {
         onRecordReply(status, body);
         return;
@@ -755,6 +842,15 @@ void SyncVM::onReply(quint64 requestId, int status, const QJsonObject &body)
 void SyncVM::onFailed(quint64 requestId, const QString &code)
 {
     Q_UNUSED(code)
+    if (requestId != 0 && requestId == m_companionReq) {
+        m_companionReq = 0;
+        m_companionBackoffMs = m_companionBackoffMs <= 0 ? 1000
+            : qMin(kMaxBackoffMs, m_companionBackoffMs * 2);
+        m_companionBackoff.start(m_companionBackoffMs);
+        m_failed = true;
+        emit syncChanged();
+        return;
+    }
     if (requestId != 0 && requestId == m_alarmReq) {
         m_alarmReq = 0;
         m_alarmEventId.clear();

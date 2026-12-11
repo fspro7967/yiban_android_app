@@ -87,6 +87,12 @@ quint64 OfflineHttpClient::getJson(const QString &path, const QUrlQuery &query)
     return failLater("GET", path);
 }
 
+quint64 OfflineHttpClient::putJson(const QString &path, const QJsonObject &body)
+{
+    Q_UNUSED(body)
+    return failLater("PUT", path);
+}
+
 quint64 OfflineHttpClient::patchJson(const QString &path, const QJsonObject &body)
 {
     Q_UNUSED(body)
@@ -182,6 +188,16 @@ quint64 NetworkHttpClient::getJson(const QString &path, const QUrlQuery &query)
     job.path = path;
     job.query = query;
     job.verb = "GET";
+    return enqueue(job);
+}
+
+quint64 NetworkHttpClient::putJson(const QString &path, const QJsonObject &body)
+{
+    Job job;
+    job.id = m_nextId++;
+    job.path = path;
+    job.body = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    job.verb = "PUT";
     return enqueue(job);
 }
 

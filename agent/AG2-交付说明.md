@@ -114,14 +114,15 @@ python tools/ag2_eval.py
   - 呼救词是事件不是对话，走 alarm，**不**进 dialogs。
 - 上限对齐云端：最多 200 条、单句 ≤2000 字，超过保留**最近**的（`dialogs[-200:]`）。
   本地持久化在 `QSettings` 的 `voice/dialogs`，重启不丢，断网补传有数据。
-- AG1 侧要做的：`AppCore::companionSnapshot()` 直接读 `VoiceVM::instance()->dialogs()`
-  填进 `dialogs` 字段；`sync_vm` 上传成功后调 `VoiceVM::instance()->clearDialogs()`。
-  其余（profile/summary、PUT /v1/companion/snapshot、putJson）全是 AG1 的文件，AG2 未碰。
-- 云端鉴权头冲突已按“用上传文件里的那个云端”处理：`NetworkHttpClient` 现在统一发
-  `X-Token`，本地参考服务端 `server/app.py` 仍兼容旧 `Authorization: Bearer`，
-  老联调脚本不会失效。
-- 新增 3 条单测：`dialogsRecordElderAndAgent`（成对+毫秒 ts）、`dialogsTrimToMostRecent`（保留最近的）、
-  `dialogsClear`。
+- **上传链路已接通**：`DeviceVM` 把 `VoiceVM.dialogs` 泵到 `AppCore::setCompanionDialogs()`；
+  `SyncVM` 对话结束后 30s 防抖，发 `PUT /v1/companion/snapshot`（body 含
+  `device_id`/`snapshot_at`（毫秒）/`profile`/`summary`/`dialogs`）。成功后
+  `AppCore::markCompanionUploaded()` 清待传并发 `companionUploaded`，`DeviceVM` 回头清
+  `VoiceVM.dialogs`；`unchanged:true` 也算成功。413 保留最近 200 条退避重试，401 清令牌。
+- `HttpClient` 新增 `putJson()`（Offline/Network 两种实现都有）；云端鉴权头按上传文件
+  统一用 `X-Token`，本地参考服务端 `server/app.py` 仍兼容旧 `Authorization: Bearer`。
+- 新增单测：`dialogsRecordElderAndAgent`、`dialogsTrimToMostRecent`、`dialogsClear`，
+  以及 `sync_flow` 里的 `companionSnapshotUploadedAndCleared`、`companion413KeepsMostRecent`。
 
 ## 砍法提示
 
