@@ -117,8 +117,9 @@ python tools/ag2_eval.py
 - AG1 侧要做的：`AppCore::companionSnapshot()` 直接读 `VoiceVM::instance()->dialogs()`
   填进 `dialogs` 字段；`sync_vm` 上传成功后调 `VoiceVM::instance()->clearDialogs()`。
   其余（profile/summary、PUT /v1/companion/snapshot、putJson）全是 AG1 的文件，AG2 未碰。
-- ⚠️ 联调前提：云端新版接口文档写的是 `X-Token` 头，而端上 `http_client` 现在发
-  `Authorization: Bearer`。**必须先让云端确认认哪个头**，否则第一次 PUT 就 401。
+- 云端鉴权头冲突已按“用上传文件里的那个云端”处理：`NetworkHttpClient` 现在统一发
+  `X-Token`，本地参考服务端 `server/app.py` 仍兼容旧 `Authorization: Bearer`，
+  老联调脚本不会失效。
 - 新增 3 条单测：`dialogsRecordElderAndAgent`（成对+毫秒 ts）、`dialogsTrimToMostRecent`（保留最近的）、
   `dialogsClear`。
 

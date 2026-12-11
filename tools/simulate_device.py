@@ -35,7 +35,7 @@ def call(method: str, url: str, token: str = "", body: dict | None = None):
     if data:
         headers["Content-Type"] = "application/json; charset=utf-8"
     if token:
-        headers["Authorization"] = "Bearer " + token
+        headers["X-Token"] = token
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     started = time.time()
     try:

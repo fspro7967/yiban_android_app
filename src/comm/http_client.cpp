@@ -245,9 +245,11 @@ void NetworkHttpClient::dispatch(const Job &job)
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
 
-    const QString bearer = token();
-    if (!bearer.isEmpty())
-        request.setRawHeader("Authorization", "Bearer " + bearer.toUtf8());
+    // 云端 companion 接口（2026-12-11）与手机族 /v1 共用 X-Token 头。
+    // 本地参考服务端仍兼容旧的 Authorization: Bearer，但端上只发 X-Token。
+    const QString authToken = token();
+    if (!authToken.isEmpty())
+        request.setRawHeader("X-Token", authToken.toUtf8());
 
     QNetworkReply *reply = nullptr;
     if (job.verb == "GET")

@@ -537,8 +537,12 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _household(self):
-        auth = self.headers.get("Authorization") or ""
-        token = auth[7:] if auth.startswith("Bearer ") else ""
+        # 2026-12-11：正式云端（陪伴记录接口）统一用 X-Token；
+        # 本地联调保留 Bearer 兼容，老脚本不会突然失效。
+        token = (self.headers.get("X-Token") or "").strip()
+        if not token:
+            auth = self.headers.get("Authorization") or ""
+            token = auth[7:] if auth.startswith("Bearer ") else ""
         return self.store.household_by_token(token) if token else None
 
     def _route(self, method: str):
