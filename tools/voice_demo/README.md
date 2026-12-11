@@ -13,20 +13,23 @@
 
 ## 和现有代码的关系（先看这段，避免重复造）
 
-仓库里**已经有 TTS**：桌面走 `QTextToSpeech`，安卓走 `Platform::speak` → Java `TextToSpeech`
-（`src/vm/device_vm.cpp:87`，注释里写了国产 ROM 上 `QTextToSpeech::availableEngines()` 常为空）。
-所以：
+仓库里**已经有两条语音实现了**：
 
-| 能力 | 现状 | 本目录的定位 |
+| 能力 | 现状（代码位置） | 结论 |
 |---|---|---|
-| **识别（ASR）** | 没有 | **主交付**，`VoiceVM` 的核心 |
-| **唤醒词（KWS）** | 没有 | **主交付**，S4 的"全天候监听"全靠它 |
-| **合成（TTS）** | 已有系统 TTS | **备选方案**：系统 TTS 音色取决于 ROM，S5 要求的"2 男 2 女 + 音质一致"系统引擎做不到时才用 vits |
+| **合成 TTS** | `SpeechSynthesizer`（sherpa-onnx + vits-icefall-zh-aishell3，离线）→ `AlarmTts` 播提醒 | 已有，**不要重写** |
+| **识别 ASR** | `WhisperManager`（third_party/whisper.cpp）→ `transcriptionReady(text)` | 已有，**不要重写** |
+| **唤醒词 KWS** | **没有**（全仓库搜不到 kws / 唤醒词实现） | **这才是 AG2 真正缺的一块** |
+| **语音门面** | **没有** `voice_vm` | 本 PR 补的骨架 |
+| **前台服务保活** | 只有响铃用的 `AlarmService`，没有监听用的 | W3 要补 |
 
-换句话说：**AG2 的主线是「听懂」，不是「说出来」**。`tts_demo.py` 留着是因为
-S5 的验收标准（发音人可选、语速可调、≤40 字不念符号）系统 TTS 大概率过不了，
-到时候要把 vits 接进来替换 `Platform::speak` 的输出端。这件事**必须先和 B2 商量**，
-因为 `Platform::speak` 是 B2 的地盘（见规范里的分层表）。
+所以这份 PR 的定位要改：
+
+- `kws_demo.py` + 这一层的 KWS 接入 = **主交付**（S4 的"全天候监听"完全依赖它）
+- `asr_demo.py` 是**对照验证**用的：确认 paraformer 和我们已有的 whisper 在中文短句上谁更好；
+  更准的那个才该进 `VoiceVM`（这是选型依据，不是替代品）
+- `tts_demo.py` 同理：现有 vits-icefall-zh-aishell3 已经能用，只有当 S5 的"2 男 2 女"过不了时
+  才考虑换 vits-zh-ll
 
 ## 装什么
 
