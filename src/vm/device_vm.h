@@ -155,6 +155,11 @@ signals:
     void commandRejected(const QString &code, const QString &message);
     void toast(const QString &text);
 
+private slots:
+    // AG2 第二阶段：真正的 TTS 出口。DeviceVM.speak() 先委托 VoiceVM.say()
+    // 做风格清洗，VoiceVM 再通过 speechRequested 回到这里出声。
+    void doSpeak(const QString &text, const QString &tag);
+
 private:
     void tick();                 // 2s：夜间窗口 / 权限 / 网络日志
     void refreshPermissions();

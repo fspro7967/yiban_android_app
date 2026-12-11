@@ -14,6 +14,7 @@ class TestVoice : public QObject
 private slots:
     void confirmPhrases();
     void snoozePhrases();
+    void speechControlPhrases(); // 意图⑧：说慢点 / 大声点
     void irrelevantSpeechNeverConfirms();
     void questionsAndNegationsNeverConfirm();
     void punctuationAndFillers();
@@ -40,6 +41,24 @@ void TestVoice::snoozePhrases()
     };
     for (const QString &text : phrases)
         QCOMPARE(VoiceIntent::classify(text), Intent::Snooze);
+}
+
+void TestVoice::speechControlPhrases()
+{
+    const QStringList slow {
+        QStringLiteral("说慢点"), QStringLiteral("慢一点"), QStringLiteral("慢点说"),
+        QStringLiteral("讲慢点"),
+    };
+    for (const QString &text : slow)
+        QCOMPARE(VoiceIntent::classify(text), Intent::SpeakSlow);
+    const QStringList loud {
+        QStringLiteral("大声点"), QStringLiteral("大声一点"), QStringLiteral("声音大点"),
+        QStringLiteral("响一点"),
+    };
+    for (const QString &text : loud)
+        QCOMPARE(VoiceIntent::classify(text), Intent::SpeakLoud);
+    QCOMPARE(VoiceIntent::name(Intent::SpeakSlow), QStringLiteral("speak_slow"));
+    QCOMPARE(VoiceIntent::name(Intent::SpeakLoud), QStringLiteral("speak_loud"));
 }
 
 void TestVoice::irrelevantSpeechNeverConfirms()

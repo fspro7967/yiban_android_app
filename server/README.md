@@ -29,7 +29,7 @@ python server/app.py --port 8000 --seed 888888 --elder 爷爷 --caregiver 王一
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| POST | `/v1/pair` | 配对码换 token + 档案（`Authorization: Bearer` 之后必带） |
+| POST | `/v1/pair` | 配对码换 token + 档案（`X-Token` 之后必带） |
 | POST | `/v1/events` | 事件上传，按 `event_id` 幂等去重（重试重放不重复记账） |
 | GET | `/v1/state?since=N` | occurrence 增量（`next_seq` 游标） |
 | GET | `/v1/plans?since=N` | 计划增量 |
@@ -58,12 +58,12 @@ TOKEN=$(curl -s -X POST localhost:8000/v1/pair \
   -d '{"code":"888888","role":"elder","device_id":"dev1"}' | python -c "import json,sys;print(json.load(sys.stdin)['token'])")
 
 # 建计划（服务端下发用）
-curl -s -X POST localhost:8000/v1/plans -H "Authorization: Bearer $TOKEN" \
+curl -s -X POST localhost:8000/v1/plans -H "X-Token: $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"title":"吃降压药","rule":{"kind":"daily","times":["08:00"]}}'
 
 # 拉状态
-curl -s "localhost:8000/v1/state?since=0" -H "Authorization: Bearer $TOKEN"
+curl -s "localhost:8000/v1/state?since=0" -H "X-Token: $TOKEN"
 ```
 
 ## 与客户端的联动

@@ -47,8 +47,8 @@ def request(method: str, url: str, token: str = "", body: dict | None = None):
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json; charset=utf-8"
     if token:
-        # 与手机端 NetworkHttpClient 一致：Authorization: Bearer <token>
-        headers["Authorization"] = "Bearer " + token
+        # 与手机端 NetworkHttpClient 一致：X-Token: <token>（云端 companion 接口同款）
+        headers["X-Token"] = token
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:

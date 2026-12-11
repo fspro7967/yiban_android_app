@@ -1,6 +1,7 @@
 #include "device_vm.h"
 
 #include "app_core.h"
+#include "assistant_vm.h"
 #include "board_vm.h"
 #include "connection_probe.h"
 #include "app_settings.h"
@@ -8,14 +9,19 @@
 #include "http_client.h"
 #include "platform.h"
 #include "voice_intent.h"
+#include "voice_vm.h"
 #ifdef Q_OS_ANDROID
 #include "alarm_tts.h"   // 离线播报渲染器（src/ 下，仅 Android 编译）
 #endif
 
 #include <QDateTime>
+#include <QElapsedTimer>
+#include <QSettings>
+#include <QSharedPointer>
 #include <QNetworkInformation>
 #include <QDebug>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QLocale>
 #include <QRegularExpression>
 #include <QTextToSpeech>
@@ -146,6 +152,80 @@ DeviceVM::DeviceVM(QObject *parent)
 
     // B2-9：平台把识别到的原始文本送回（已在主线程），这里做意图判定和业务动作。
     Platform::setVoiceResultListener([this](const QString &text) { onVoiceResult(text); });
+
+    // AG2 第二阶段：所有出声先走 VoiceVM.say() 清洗，再经 speechRequested 回到 doSpeak() 真正出声。
+    // 这样提醒播报、关怀话术、助手回复共用同一套"≤2句≤40字、不念符号"的口径。
+    connect(VoiceVM::instance(), &VoiceVM::speechRequested, this,
+            [this](const QString &text, const QString &tag) {
+                doSpeak(text, tag);
+                // 夜间安静 / 语音关闭等被拦下时没真正出声，别让 VoiceVM 停在 speaking。
+                if (!m_speaking)
+                    VoiceVM::instance()->handleSpeechFinished();
+            });
+    connect(VoiceVM::instance(), &VoiceVM::speechCancelled,
+            this, &DeviceVM::stopSpeaking);
+    // 播报结束（m_speakTimer 估算时长后复位 speaking）同步告诉 VoiceVM，恢复监听状态。
+    connect(this, &DeviceVM::audioChanged, this, [this] {
+        if (!m_speaking && VoiceVM::instance()->state() == QLatin1String("speaking"))
+            VoiceVM::instance()->handleSpeechFinished();
+    });
+
+    // AG1 × AG2 对话闭环（原交接点，此处接通）：
+    //   AG2 听懂的一句 → AssistantVM.ask() → replyReady → VoiceVM.say() 清洗 → TTS。
+    // 只连信号，不改 AG1 的 AssistantVM 文件；两侧 facade 的冻结签名都不动。
+    // W2 延迟实测：记下发出到回复的真实耗时，不再靠脚本模拟的"≤3s 3/3"。
+    // QElapsedTimer 不接受 parent，用 shared_ptr 让两个 lambda 共享同一实例。
+    auto askedAt = QSharedPointer<QElapsedTimer>::create();
+    connect(VoiceVM::instance(), &VoiceVM::utteranceRecognized, this,
+            [askedAt](const QString &text) {
+                askedAt->restart();
+                // 陪伴记录：老人说的这一句留痕（role=elder）。
+                AppCore::instance()->appendCompanionDialog(QStringLiteral("elder"), text);
+                AssistantVM::instance()->ask(text);
+            });
+    connect(AssistantVM::instance(), &AssistantVM::replyReady, this,
+            [askedAt](const QString &, const QString &reply) {
+                const qint64 ms = askedAt->isValid() ? askedAt->elapsed() : -1;
+                AppCore::instance()->logOperation(
+                    QStringLiteral("语音"),
+                    QStringLiteral("Agent 响应耗时 %1ms（目标 ≤3000ms）").arg(ms));
+                // 陪伴记录：助手这一句留痕（role=agent），与上面的 elder 成对。
+                // 只记成功回复；failed（未配置/网络错）是错误提示，不是对话。
+                AppCore::instance()->appendCompanionDialog(QStringLiteral("agent"), reply);
+                VoiceVM::instance()->say(reply, QStringLiteral("assistant"));
+            });
+    // 失败（未配置 / 网络错）也念出来，否则会一直停在 thinking 等 5 秒兜底。
+    connect(AssistantVM::instance(), &AssistantVM::failed, this,
+            [](const QString &message) {
+                VoiceVM::instance()->say(message, QStringLiteral("assistant"));
+            });
+
+    // W3 / ADR-0001：呼救词本地命中后直连 SOS，不经过 agent、不经过二次确认。
+    // 原来这个信号没有任何 connect——"呼救词→SOS"实际是断的，属安全事故级缺口。
+    connect(VoiceVM::instance(), &VoiceVM::sosWordHeard, this, [this](const QString &word) {
+        AppCore::instance()->logOperation(
+            QStringLiteral("呼救"), QStringLiteral("识别到呼救词「%1」，触发 SOS").arg(word));
+        sos(1);
+    });
+
+    // 陪伴记录上云：对话由上面两根线攒进 AppCore，SyncVM 防抖上传、成功后清空。
+    // 待传对话持久化在 QSettings，App 被杀后重启还能补传；AppCore 本身不碰 QSettings。
+    {
+        const QByteArray raw = QSettings().value(QStringLiteral("companion/dialogs")).toByteArray();
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (doc.isArray())
+            AppCore::instance()->setCompanionDialogs(doc.array().toVariantList());
+    }
+    connect(AppCore::instance(), &AppCore::companionDialogsChanged, this, [] {
+        const QVariantList dialogs = AppCore::instance()->companionDialogs();
+        QSettings settings;
+        if (dialogs.isEmpty())
+            settings.remove(QStringLiteral("companion/dialogs"));
+        else
+            settings.setValue(QStringLiteral("companion/dialogs"),
+                              QJsonDocument(QJsonArray::fromVariantList(dialogs))
+                                  .toJson(QJsonDocument::Compact));
+    });
 
     // 启动后先排一次今天剩下的闹钟（AppCore 的 occurrence 是构造完才有的）
     QTimer::singleShot(1500, this, &DeviceVM::rescheduleAlarms);
@@ -692,6 +772,15 @@ void DeviceVM::speak(const QString &text, const QString &tag)
 {
     if (text.trimmed().isEmpty() || !m_voiceEnabled)
         return;
+    // AG2 第二阶段：统一出声出口。夜间安静 / 重复抑制的判定留在这里，
+    // 风格清洗和"播报时不监听"在 VoiceVM.say() 里做一次。
+    VoiceVM::instance()->say(text, tag);
+}
+
+void DeviceVM::doSpeak(const QString &text, const QString &tag)
+{
+    if (text.trimmed().isEmpty() || !m_voiceEnabled)
+        return;
 
     const bool manual = tag.startsWith(QStringLiteral("manual"));
     const bool emergency = tag.startsWith(QStringLiteral("sos"));
@@ -791,6 +880,21 @@ void DeviceVM::onVoiceResult(const QString &text)
     }
 
     const VoiceIntent::Intent intent = VoiceIntent::classify(text);
+
+    // 意图⑧：说慢点 / 大声点。这是播报控制，不是提醒动作，单独处理。
+    if (intent == VoiceIntent::Intent::SpeakSlow) {
+        setSpeechRate(0.75);
+        emit toast(QStringLiteral("好的，我说慢一点"));
+        speak(QStringLiteral("好的，我说慢一点"), QStringLiteral("manual"));
+        return;
+    }
+    if (intent == VoiceIntent::Intent::SpeakLoud) {
+        // 平台层没有独立的 TTS 音量 API（音量走系统媒体音量），
+        // 用一次 manual 播报把声音带出来，并提示老人按音量键。
+        emit toast(QStringLiteral("按手机侧面的音量键可以调大声音"));
+        speak(QStringLiteral("好的，声音大一点"), QStringLiteral("manual"));
+        return;
+    }
     const qint64 occurrenceId = m_voiceOccurrenceId;
     m_voiceOccurrenceId = 0; // 一次性：连点/迟到的结果不再触发第二次
 
