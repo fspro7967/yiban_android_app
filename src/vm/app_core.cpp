@@ -442,6 +442,89 @@ void AppCore::setProfile(const QString &elderName, const QString &caregiverName,
     emit profileChanged();
 }
 
+// ---- 陪伴记录上云：给 SyncVM 组装 PUT /v1/companion/snapshot 的报文 ----
+
+void AppCore::setCompanionDialogs(const QVariantList &dialogs)
+{
+    QVariantList normalized;
+    normalized.reserve(qMin(dialogs.size(), 200));
+    for (const QVariant &entry : dialogs) {
+        const QVariantMap d = entry.toMap();
+        QString role = d.value(QStringLiteral("role")).toString();
+        if (role != QLatin1String("agent") && role != QLatin1String("elder"))
+            role = QStringLiteral("elder");
+        QString text = d.value(QStringLiteral("text")).toString();
+        text.truncate(2000);
+        normalized.append(QVariantMap {
+            { QStringLiteral("ts"), d.value(QStringLiteral("ts")).toLongLong() },
+            { QStringLiteral("role"), role },
+            { QStringLiteral("text"), text },
+        });
+    }
+    while (normalized.size() > 200)
+        normalized.removeFirst(); // 云端上限 200，超了保留最近的
+
+    if (normalized == m_companionDialogs)
+        return;
+    m_companionDialogs = normalized;
+    emit companionDialogsChanged();
+}
+
+void AppCore::appendCompanionDialog(const QString &role, const QString &text)
+{
+    const QString body = text.trimmed();
+    if (body.isEmpty())
+        return;
+    QVariantList dialogs = m_companionDialogs;
+    dialogs.append(QVariantMap {
+        { QStringLiteral("ts"), QDateTime::currentMSecsSinceEpoch() },
+        { QStringLiteral("role"), role },
+        { QStringLiteral("text"), body },
+    });
+    setCompanionDialogs(dialogs); // 归一化 + 200 条上限都在这里
+}
+
+QVariantMap AppCore::companionSnapshot(const QString &deviceId) const
+{
+    const QVariantMap profile {
+        { QStringLiteral("name"), m_elderName.isEmpty() ? QStringLiteral("长辈") : m_elderName },
+        { QStringLiteral("age"), 0 },
+        { QStringLiteral("likes"), QString() },
+        { QStringLiteral("mood"), QString() },
+        { QStringLiteral("caregiver_name"), m_caregiverName },
+        { QStringLiteral("caregiver_phone"), m_caregiverPhone },
+    };
+
+    QString summary = m_companionDialogs.isEmpty()
+        ? QStringLiteral("今天还没有对话。")
+        : QStringLiteral("今天聊了 %1 句。").arg(m_companionDialogs.size());
+    if (!m_companionDialogs.isEmpty()) {
+        QString tail = m_companionDialogs.last().toMap().value(QStringLiteral("text")).toString();
+        tail.truncate(120);
+        if (!tail.isEmpty())
+            summary += tail;
+    }
+    summary.truncate(4000);
+
+    return {
+        { QStringLiteral("device_id"), deviceId },
+        { QStringLiteral("snapshot_at"), QDateTime::currentMSecsSinceEpoch() },
+        { QStringLiteral("profile"), profile },
+        { QStringLiteral("summary"), summary },
+        { QStringLiteral("dialogs"), m_companionDialogs },
+    };
+}
+
+void AppCore::markCompanionUploaded(const QString &storedAt)
+{
+    m_companionUploadedAt = storedAt;
+    if (!m_companionDialogs.isEmpty()) {
+        m_companionDialogs.clear();
+        emit companionDialogsChanged();
+    }
+    emit companionUploaded(storedAt);
+}
+
 void AppCore::onTick()
 {
     const QDate today = clockToday();

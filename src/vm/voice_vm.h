@@ -4,6 +4,8 @@
 #include <QString>
 #include <QtQml/qqmlregistration.h>
 
+class QJSEngine;
+class QQmlEngine;
 class QTimer;
 class VoiceEngine;
 
@@ -42,6 +44,10 @@ class VoiceVM : public QObject
                    WRITE setPauseListeningWhileSpeaking NOTIFY configChanged)
 
 public:
+    // C++ 侧（DeviceVM 接线）与 QML 用的是同一个对象，写法同 AssistantVM。
+    static VoiceVM *instance();
+    static VoiceVM *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
+
     explicit VoiceVM(QObject *parent = nullptr);
     ~VoiceVM() override;
 

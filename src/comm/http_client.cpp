@@ -87,6 +87,12 @@ quint64 OfflineHttpClient::getJson(const QString &path, const QUrlQuery &query)
     return failLater("GET", path);
 }
 
+quint64 OfflineHttpClient::putJson(const QString &path, const QJsonObject &body)
+{
+    Q_UNUSED(body)
+    return failLater("PUT", path);
+}
+
 quint64 OfflineHttpClient::patchJson(const QString &path, const QJsonObject &body)
 {
     Q_UNUSED(body)
@@ -185,6 +191,16 @@ quint64 NetworkHttpClient::getJson(const QString &path, const QUrlQuery &query)
     return enqueue(job);
 }
 
+quint64 NetworkHttpClient::putJson(const QString &path, const QJsonObject &body)
+{
+    Job job;
+    job.id = m_nextId++;
+    job.path = path;
+    job.body = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    job.verb = "PUT";
+    return enqueue(job);
+}
+
 quint64 NetworkHttpClient::patchJson(const QString &path, const QJsonObject &body)
 {
     Job job;
@@ -245,9 +261,11 @@ void NetworkHttpClient::dispatch(const Job &job)
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
 
-    const QString bearer = token();
-    if (!bearer.isEmpty())
-        request.setRawHeader("Authorization", "Bearer " + bearer.toUtf8());
+    // 云端 companion 接口（2026-12-11）与手机族 /v1 共用 X-Token 头。
+    // 本地参考服务端仍兼容旧的 Authorization: Bearer，但端上只发 X-Token。
+    const QString authToken = token();
+    if (!authToken.isEmpty())
+        request.setRawHeader("X-Token", authToken.toUtf8());
 
     QNetworkReply *reply = nullptr;
     if (job.verb == "GET")

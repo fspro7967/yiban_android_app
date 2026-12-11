@@ -2,6 +2,8 @@
 
 #include "voice/voice_engine.h"
 
+#include <QCoreApplication>
+#include <QQmlEngine>
 #include <QRegularExpression>
 #include <QTimer>
 
@@ -21,6 +23,20 @@ bool containsSosWord(const QString &text)
 }
 
 } // namespace
+
+VoiceVM *VoiceVM::instance()
+{
+    static VoiceVM *vm = new VoiceVM(QCoreApplication::instance());
+    return vm;
+}
+
+VoiceVM *VoiceVM::create(QQmlEngine *, QJSEngine *)
+{
+    VoiceVM *vm = instance();
+    // 对象挂在 QCoreApplication 下，不能让 QML 引擎在退出时再删一次。
+    QQmlEngine::setObjectOwnership(vm, QQmlEngine::CppOwnership);
+    return vm;
+}
 
 VoiceVM::VoiceVM(QObject *parent)
     : QObject(parent)

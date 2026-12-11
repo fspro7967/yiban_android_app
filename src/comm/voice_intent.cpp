@@ -33,6 +33,14 @@ const char *const kSnoozePhrases[] = {
     "稍后",   "稍等",   "过会儿", "过会", "一会儿", "待一下", "晚点再说",
 };
 
+// 意图⑧：说慢点 / 大声点。完整短句匹配，不子串匹配。
+const char *const kSpeakSlowPhrases[] = {
+    "说慢点", "慢一点", "慢点说", "说慢一点", "慢些", "讲慢点", "慢一点说",
+};
+const char *const kSpeakLoudPhrases[] = {
+    "大声点", "大声一点", "说大声点", "响一点", "大点声", "声音大点", "讲大声点",
+};
+
 // 句首语气词/主语，剥掉后再匹配（"嗯，吃了" / "那个吃了"）。
 const char *const kLeadingFillers[] = {
     "嗯", "呃", "额", "那个", "这个", "就是说", "然后", "我", "我已经", "我在",
@@ -66,6 +74,10 @@ Intent exact(const QString &s)
         return Intent::Confirm;
     if (inList(s, kSnoozePhrases, sizeOf(kSnoozePhrases)))
         return Intent::Snooze;
+    if (inList(s, kSpeakSlowPhrases, sizeOf(kSpeakSlowPhrases)))
+        return Intent::SpeakSlow;
+    if (inList(s, kSpeakLoudPhrases, sizeOf(kSpeakLoudPhrases)))
+        return Intent::SpeakLoud;
     return Intent::Unknown;
 }
 
@@ -136,6 +148,10 @@ QString name(Intent intent)
         return QStringLiteral("confirm");
     case Intent::Snooze:
         return QStringLiteral("snooze");
+    case Intent::SpeakSlow:
+        return QStringLiteral("speak_slow");
+    case Intent::SpeakLoud:
+        return QStringLiteral("speak_loud");
     case Intent::Unknown:
     default:
         return QStringLiteral("unknown");
