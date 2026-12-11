@@ -178,6 +178,9 @@ DeviceVM::DeviceVM(QObject *parent)
                 AppCore::instance()->logOperation(
                     QStringLiteral("语音"),
                     QStringLiteral("Agent 响应耗时 %1ms（目标 ≤3000ms）").arg(ms));
+                // 陪伴记录：助手这一句留痕（role=agent），与上面的 elder 成对。
+                // 只记成功回复；failed（未配置/网络错）是错误提示，不是对话。
+                VoiceVM::instance()->appendDialogAgent(reply);
                 VoiceVM::instance()->say(reply, QStringLiteral("assistant"));
             });
     // 失败（未配置 / 网络错）也念出来，否则会一直停在 thinking 等 5 秒兜底。

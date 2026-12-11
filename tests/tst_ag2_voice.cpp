@@ -31,6 +31,11 @@ private slots:
     void replyFeedsCleanedSpeakText();
     void recognizedTextEmittedForAgent();
     void sosEmittedForBoard();
+
+    // 陪伴记录上云的数据源（AG1 从 VoiceVM.dialogs 读 dialogs 字段）。
+    void dialogsRecordElderAndAgent();
+    void dialogsTrimToMostRecent();
+    void dialogsClear();
 };
 
 void TestAg2Voice::announcementIsAtMostTwoSentences()
@@ -185,6 +190,58 @@ void TestAg2Voice::sosEmittedForBoard()
     QCOMPARE(sos.count(), 1);
     QCOMPARE(sos.at(0).at(0).toString(), QStringLiteral("救命"));
     QVERIFY(board.count() >= 1); // 状态切到 idle 时发过灯板信号
+}
+
+void TestAg2Voice::dialogsRecordElderAndAgent()
+{
+    VoiceVM *vm = VoiceVM::instance();
+    vm->clearDialogs();
+    // 用例共享单例，前一个用例刚触发过唤醒；等 debounce（1200ms）过期。
+    QTest::qWait(1300);
+    vm->setWakeWord(QStringLiteral("颐伴同学"));
+
+    // 唤醒词命中 → elder 留痕（onRecognized 内写）。
+    QVERIFY(vm->onRecognized(QStringLiteral("颐伴同学，早上吃了半碗粥")));
+    // 助手回复 → agent 留痕（DeviceVM 在 replyReady 处转进来）。
+    vm->appendDialogAgent(QStringLiteral("药现在吃吧，吃完我记一下。"));
+
+    const QVariantList ds = vm->dialogs();
+    QCOMPARE(ds.size(), 2);
+    const QVariantMap elder = ds.at(0).toMap();
+    const QVariantMap agent = ds.at(1).toMap();
+    QCOMPARE(elder.value(QStringLiteral("role")).toString(), QStringLiteral("elder"));
+    QCOMPARE(agent.value(QStringLiteral("role")).toString(), QStringLiteral("agent"));
+    QVERIFY(elder.value(QStringLiteral("ts")).toLongLong() > 0);
+    QVERIFY(agent.value(QStringLiteral("ts")).toLongLong() >= elder.value(QStringLiteral("ts")).toLongLong());
+    QVERIFY(elder.value(QStringLiteral("text")).toString().contains(QStringLiteral("粥")));
+
+    // 失败提示不作为对话留痕。
+    QVERIFY(!ds.at(1).toMap().value(QStringLiteral("text")).toString().contains(QStringLiteral("未配置")));
+    vm->cancelSpeech();
+}
+
+void TestAg2Voice::dialogsTrimToMostRecent()
+{
+    VoiceVM *vm = VoiceVM::instance();
+    vm->clearDialogs();
+    for (int i = 0; i < 205; ++i)
+        vm->appendDialogAgent(QStringLiteral("第%1句").arg(i));
+
+    const QVariantList ds = vm->dialogs();
+    QCOMPARE(ds.size(), 200);
+    // 保留最近的：最后一条是"第204句"，最老的第 0 句已被挤掉。
+    QCOMPARE(ds.last().toMap().value(QStringLiteral("text")).toString(),
+             QStringLiteral("第204句"));
+    QVERIFY(!ds.first().toMap().value(QStringLiteral("text")).toString().contains(QStringLiteral("第0句")));
+}
+
+void TestAg2Voice::dialogsClear()
+{
+    VoiceVM *vm = VoiceVM::instance();
+    vm->appendDialogAgent(QStringLiteral("随便一句"));
+    QVERIFY(!vm->dialogs().isEmpty());
+    vm->clearDialogs();
+    QVERIFY(vm->dialogs().isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TestAg2Voice)

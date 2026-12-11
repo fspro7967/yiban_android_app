@@ -3,6 +3,8 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QtGlobal>
 #include <QtQml/qqmlregistration.h>
 
@@ -37,6 +39,9 @@ class VoiceVM : public QObject
     Q_PROPERTY(bool listening READ isListening NOTIFY stateChanged)
     // W1：识别到的文字上屏（设置卡/主界面绑定这一属性，满足"屏幕出现识别文字"）。
     Q_PROPERTY(QString lastRecognized READ lastRecognized NOTIFY lastRecognizedChanged)
+    // 陪伴记录上云（给 AG1）：本机攒下的对话 [{ts,role,text}, ...]，毫秒时间戳。
+    // AG1 的 AppCore::companionSnapshot() 直接读这个属性组装 dialogs 字段。
+    Q_PROPERTY(QVariantList dialogs READ dialogs NOTIFY dialogsChanged)
 
 public:
     static VoiceVM *instance();
@@ -51,6 +56,7 @@ public:
     void setSpeechRate(double rate);
     bool isListening() const { return m_state == QStringLiteral("listening"); }
     QString lastRecognized() const { return m_lastRecognized; }
+    QVariantList dialogs() const { return m_dialogs; }
 
     // 统一播报出口：清洗 → TTS；播报期间暂停监听。
     Q_INVOKABLE void say(const QString &text, const QString &tag = QStringLiteral("manual"));
@@ -61,6 +67,11 @@ public:
     Q_INVOKABLE void stopListening();
     // 对话模式：按住说话后，识别出的整句话交给 AG1（不是提醒确认）。
     Q_INVOKABLE void startConversation();
+
+    // 陪伴记录：助手回复由 DeviceVM 在 replyReady 处转进来（role 由 AG2 内部填）。
+    void appendDialogAgent(const QString &text);
+    // AG1 上传成功后调 clearDialogs() 清掉已归档的对话。
+    Q_INVOKABLE void clearDialogs();
 
     Q_INVOKABLE QStringList wakeWordCandidates() const;
     Q_INVOKABLE QStringList voiceCandidates() const;
@@ -80,6 +91,7 @@ signals:
     void voiceStateForBoard(const QString &state);
     void configChanged();
     void lastRecognizedChanged();
+    void dialogsChanged();
     // §3.1 冻结签名
     void utteranceRecognized(const QString &text);
     void sosWordHeard(const QString &word);
@@ -96,12 +108,16 @@ private:
     void onThinkTimeout();
     void resumeListening();  // W1：一句识别/播报结束后重新拉起监听
     void setLastRecognized(const QString &text);
+    void appendDialog(const QString &role, const QString &text);  // 陪伴记录留痕
+    void loadDialogs();
+    void persistDialogs();
 
     VoiceConfig *m_config = nullptr;
     VoiceKeyword::Spotter *m_spotter = nullptr;
     QTimer *m_speakTimer = nullptr;
     QTimer *m_thinkTimer = nullptr;
     QString m_lastRecognized;
+    QVariantList m_dialogs;  // 最多 200 条，保留最近的
     QString m_state = QStringLiteral("idle");
     bool m_conversation = false;
     qint64 m_lastWakeMs = -1;

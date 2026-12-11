@@ -7,8 +7,20 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSettings>
 #include <QQmlEngine>
 #include <QTimer>
+
+namespace {
+// 陪伴记录上云：对齐云端字段上限（dialogs ≤200 条、单句 ≤2000 字）。
+// 列表按条数保留"最近的"——云端文档 §7 的坑：dialogs[-200:] 而非 [:200]。
+constexpr int kMaxDialogs = 200;
+constexpr int kMaxDialogChars = 2000;
+const char *const kDialogsKey = "voice/dialogs";
+} // namespace
 
 VoiceVM *VoiceVM::instance()
 {
@@ -39,6 +51,8 @@ VoiceVM::VoiceVM(QObject *parent)
     m_thinkTimer = new QTimer(this);
     m_thinkTimer->setSingleShot(true);
     connect(m_thinkTimer, &QTimer::timeout, this, &VoiceVM::onThinkTimeout);
+
+    loadDialogs();
 }
 
 VoiceVM::~VoiceVM()
@@ -62,6 +76,75 @@ void VoiceVM::setLastRecognized(const QString &text)
         return;
     m_lastRecognized = text;
     emit lastRecognizedChanged();
+}
+
+// ---- 陪伴记录留痕（AG2 只负责攒数据，上云由 AG1 的 SyncVM 做）----
+
+void VoiceVM::appendDialog(const QString &role, const QString &text)
+{
+    const QString body = text.trimmed();
+    if (body.isEmpty())
+        return;
+
+    QVariantMap item;
+    // 云端要求 dialogs[].ts 为毫秒；0 表示不知道，这里总能给出真实时刻。
+    item.insert(QStringLiteral("ts"), QDateTime::currentMSecsSinceEpoch());
+    item.insert(QStringLiteral("role"), role);
+    item.insert(QStringLiteral("text"), body.left(kMaxDialogChars));
+
+    m_dialogs.append(item);
+    while (m_dialogs.size() > kMaxDialogs)
+        m_dialogs.removeFirst();  // 保留最近的 200 条，不是最早
+
+    persistDialogs();
+    emit dialogsChanged();
+}
+
+void VoiceVM::appendDialogAgent(const QString &text)
+{
+    appendDialog(QStringLiteral("agent"), text);
+}
+
+void VoiceVM::loadDialogs()
+{
+    QSettings settings;
+    const QByteArray raw = settings.value(QLatin1String(kDialogsKey)).toByteArray();
+    if (raw.isEmpty())
+        return;
+
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isArray())
+        return;
+
+    const QJsonArray arr = doc.array();
+    for (int i = 0; i < arr.size() && m_dialogs.size() < kMaxDialogs; ++i) {
+        const QJsonObject o = arr.at(i).toObject();
+        QVariantMap item;
+        item.insert(QStringLiteral("ts"), o.value(QStringLiteral("ts")).toVariant().toLongLong());
+        item.insert(QStringLiteral("role"), o.value(QStringLiteral("role")).toString());
+        item.insert(QStringLiteral("text"), o.value(QStringLiteral("text")).toString());
+        m_dialogs.append(item);
+    }
+}
+
+void VoiceVM::persistDialogs()
+{
+    QJsonArray arr;
+    for (const QVariant &v : std::as_const(m_dialogs))
+        arr.append(QJsonValue::fromVariant(v));
+    QSettings settings;
+    settings.setValue(QLatin1String(kDialogsKey),
+                      QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+void VoiceVM::clearDialogs()
+{
+    if (m_dialogs.isEmpty())
+        return;
+    m_dialogs.clear();
+    persistDialogs();
+    emit dialogsChanged();
 }
 
 QString VoiceVM::wakeWord() const
@@ -251,6 +334,8 @@ bool VoiceVM::onRecognized(const QString &text)
     // 唤醒词命中，或这一轮是"按住说话"的对话模式：把整句话交给 AG1。
     if (hit.kind == VoiceKeyword::Kind::Wake || m_conversation) {
         m_conversation = false;
+        // 陪伴记录：老人说的这一句留痕（role=elder）。整句保留，便于家属看板还原语境。
+        appendDialog(QStringLiteral("elder"), text);
         setState(QStringLiteral("thinking"));
         // W2：角色卡要求超 3 秒就念"嗯，我想想"（原来 5 秒）。
         // 先起兜底定时器再 emit：agent 未配置时会同步回 failed → say() → stop 定时器，

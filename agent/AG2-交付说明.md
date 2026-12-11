@@ -103,6 +103,25 @@ python tools/ag2_eval.py
 
 验证：`ctest` 11/11 全绿（新增意图⑧ 2 条、识别文字上屏、呼救灯板信号、默认语速/sid 断言）。
 
+## 陪伴记录数据源（2026-12-11，对接云端 companion 接口）
+
+云端 companion 要的 `dialogs: [{ts,role,text}]` 已由 AG2 侧攒好，**AG1 不用再自己从信号里拼**：
+
+- `VoiceVM.dialogs`（`QVariantList` 属性）：每项 `{ts: 毫秒, role: "elder"|"agent", text}`。
+  - elder：唤醒词命中 / 按住说话时，在 `VoiceVM::onRecognized()` 里留痕（`DeviceVM` 接线之前）。
+  - agent：`AssistantVM.replyReady` 成功回复时，在 `DeviceVM` 接线里调 `appendDialogAgent()` 留痕。
+    `failed`（未配置/网络错）是错误提示，**不**算对话、不落库。
+  - 呼救词是事件不是对话，走 alarm，**不**进 dialogs。
+- 上限对齐云端：最多 200 条、单句 ≤2000 字，超过保留**最近**的（`dialogs[-200:]`）。
+  本地持久化在 `QSettings` 的 `voice/dialogs`，重启不丢，断网补传有数据。
+- AG1 侧要做的：`AppCore::companionSnapshot()` 直接读 `VoiceVM::instance()->dialogs()`
+  填进 `dialogs` 字段；`sync_vm` 上传成功后调 `VoiceVM::instance()->clearDialogs()`。
+  其余（profile/summary、PUT /v1/companion/snapshot、putJson）全是 AG1 的文件，AG2 未碰。
+- ⚠️ 联调前提：云端新版接口文档写的是 `X-Token` 头，而端上 `http_client` 现在发
+  `Authorization: Bearer`。**必须先让云端确认认哪个头**，否则第一次 PUT 就 401。
+- 新增 3 条单测：`dialogsRecordElderAndAgent`（成对+毫秒 ts）、`dialogsTrimToMostRecent`（保留最近的）、
+  `dialogsClear`。
+
 ## 砍法提示
 
 按计划 §9：意图⑧ → L2 → BLE → 话术预生成 → 陪伴记录上云依次砍。
