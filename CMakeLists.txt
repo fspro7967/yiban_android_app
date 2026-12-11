@@ -134,6 +134,10 @@ set(VM_SOURCES
         src/vm/board_vm.cpp
         src/vm/assistant_vm.h
         src/vm/assistant_vm.cpp
+        src/vm/voice_vm.h
+        src/vm/voice_vm.cpp
+        src/voice/voice_engine.h
+        src/voice/voice_engine.cpp
         src/vm/facade_errors.h
         src/comm/app_settings.h
         src/comm/app_settings.cpp
