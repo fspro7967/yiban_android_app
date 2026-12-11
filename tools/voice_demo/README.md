@@ -11,6 +11,23 @@
 
 接口规范见 `docs/端上接口规范_v1.1.md`。
 
+## 和现有代码的关系（先看这段，避免重复造）
+
+仓库里**已经有 TTS**：桌面走 `QTextToSpeech`，安卓走 `Platform::speak` → Java `TextToSpeech`
+（`src/vm/device_vm.cpp:87`，注释里写了国产 ROM 上 `QTextToSpeech::availableEngines()` 常为空）。
+所以：
+
+| 能力 | 现状 | 本目录的定位 |
+|---|---|---|
+| **识别（ASR）** | 没有 | **主交付**，`VoiceVM` 的核心 |
+| **唤醒词（KWS）** | 没有 | **主交付**，S4 的"全天候监听"全靠它 |
+| **合成（TTS）** | 已有系统 TTS | **备选方案**：系统 TTS 音色取决于 ROM，S5 要求的"2 男 2 女 + 音质一致"系统引擎做不到时才用 vits |
+
+换句话说：**AG2 的主线是「听懂」，不是「说出来」**。`tts_demo.py` 留着是因为
+S5 的验收标准（发音人可选、语速可调、≤40 字不念符号）系统 TTS 大概率过不了，
+到时候要把 vits 接进来替换 `Platform::speak` 的输出端。这件事**必须先和 B2 商量**，
+因为 `Platform::speak` 是 B2 的地盘（见规范里的分层表）。
+
 ## 装什么
 
 ```bash
@@ -109,12 +126,24 @@ j iù m ìng              @救命
 
 ## 下一步（按顺序）
 
-1. **`src/vm/voice_vm.{h,cpp}`**：把三个脚本的行为搬成 Qt 类，接口按 §3.1
-   （`utteranceRecognized` / `say` / `sosWordHeard` / `cancelSpeech`），
+1. **`src/vm/voice_vm.{h,cpp}`**：把 ASR + KWS 的行为搬成 Qt 类，接口按 §3.1
+   （`utteranceRecognized` / `sosWordHeard` / `state`），
    在 `CMakeLists.txt` 的 `VM_SOURCES` 里加两行
 2. **打包模型**：先定上面的 A/B/C 方案，再做 `assets` 或下载器
 3. **前台服务**（W3）：`ListenService`，保证灭屏后 KWS 不被系统挂起
-4. **多音色**：现在 vits-zh-ll 是单一音色，要 2 男 2 女得换多说话人模型或下 4 个单音色模型
+4. **TTS 要不要换**：先让 B2 判断系统 TTS 能不能过 S5 的验收；过不了再接 vits
+
+## 本仓库的实际构建要求（不看别人的配置文档）
+
+| 项 | 要求 | 来源 |
+|---|---|---|
+| Qt | **6.11.1** | `CMakeLists.txt` 的注释与 kit 路径 |
+| Qt 模块 | Quick / Qml / QuickControls2 / **TextToSpeech** / Network / Sql / Bluetooth / Concurrent | `target_link_libraries` |
+| CMake | ≥ 3.16 | `CMakeLists.txt` 第 1 行 |
+| Android | arm64-v8a kit + `QT_HOST_PATH` + SDK/NDK/JDK | README 的 APK 构建段 |
+
+Windows 上 `QT_HOST_PATH` 用 `msvc2022_64` 或 `mingw_64`（CMakeLists 里按
+gcc_64 / msvc2022_64 / msvc2019_64 / mingw_64 / clang_64 / macos 顺序找）。
 
 ## 和云端的交界
 
