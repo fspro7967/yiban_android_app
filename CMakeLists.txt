@@ -185,6 +185,9 @@ if(ANDROID)
             src/speechsynthesizer.cpp
             src/alarm_tts.h
             src/alarm_tts.cpp
+            # AG2 · S4 唤醒词：sherpa-onnx 的 KeywordSpotter，只在 Android 编
+            src/voice/kws_engine.h
+            src/voice/kws_engine.cpp
     )
 endif()
 
