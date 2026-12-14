@@ -4,6 +4,9 @@
 #include <QMutexLocker>
 #include <QStringList>
 
+#include <cstring>
+#include <vector>
+
 #if defined(ANDROID)
 #include <jni.h>
 
@@ -52,7 +55,6 @@ bool KwsEngine::init(const QString &modelDir, float threshold)
     if (m_spotter)
         return true;
 
-    const QByteArray dir = modelDir.toUtf8();
     const QByteArray tokens = (modelDir + QStringLiteral("/tokens.txt")).toUtf8();
     const QByteArray encoder = (modelDir + QStringLiteral("/encoder.int8.onnx")).toUtf8();
     const QByteArray decoder = (modelDir + QStringLiteral("/decoder.onnx")).toUtf8();
@@ -136,8 +138,13 @@ void KwsEngine::feedPcm(const qint16 *samples, int count)
         return;
 
     QMutexLocker lock(&g_feedMutex);
-    QByteArray pcm(reinterpret_cast<const char *>(samples), count * int(sizeof(qint16)));
-    SherpaOnnxOnlineStreamAcceptWaveform(m_stream, kSampleRate, pcm.constData(), count);
+    // sherpa 吃的是 float 采样（-1.0 ~ 1.0），麦克风给的是 int16，这里转换。
+    // 转换缓冲复用一个成员以外的局部 vector：每块 0.1 秒左右，分配开销可以忽略。
+    std::vector<float> pcm(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i)
+        pcm[static_cast<size_t>(i)] = static_cast<float>(samples[i]) / 32768.0f;
+
+    SherpaOnnxOnlineStreamAcceptWaveform(m_stream, kSampleRate, pcm.data(), count);
     while (SherpaOnnxIsKeywordStreamReady(m_spotter, m_stream)) {
         SherpaOnnxDecodeKeywordStream(m_spotter, m_stream);
     }

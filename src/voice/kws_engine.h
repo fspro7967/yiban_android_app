@@ -35,8 +35,10 @@ public:
 private:
     void drainResult();
 
-    SherpaOnnxKeywordSpotter *m_spotter = nullptr;
-    SherpaOnnxOnlineStream *m_stream = nullptr;
+    // sherpa 的 C API 全程用 const 指针（Create* 返回 const，Destroy*/Accept* 收 const），
+    // 成员必须跟着 const，否则赋值时 const 去不掉、编译不过。
+    const SherpaOnnxKeywordSpotter *m_spotter = nullptr;
+    const SherpaOnnxOnlineStream *m_stream = nullptr;
     std::atomic_bool m_listening {false};
     QString m_wakeWord;
 };

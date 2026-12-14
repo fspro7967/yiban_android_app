@@ -97,14 +97,27 @@ public final class AudioCapture {
             // 直接交给 C++；失败不重试，也不抛异常
             onPcm(buffer, read);
         }
-        synchronized (AudioCapture.class) {
-            sRunning = false;
-        }
+        // 这里不要拿 AudioCapture.class 的锁：stop() 正握着它等本线程退出，会死锁。
+        sRunning = false;
     }
 
-    /** 停止采集。重复调用是安全的。 */
+    /**
+     * 停止采集。重复调用是安全的。
+     *
+     * 顺序很重要：先让循环退出并 join，再 release。反过来的话，采集线程可能正卡在
+     * read() 里、对着已经释放的 AudioRecord 继续读，直接抛 IllegalStateException。
+     */
     public static synchronized void stop() {
         sRunning = false;
+        final Thread t = sThread;
+        sThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            try {
+                t.join(500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (sRecord != null) {
             try {
                 sRecord.stop();
@@ -114,11 +127,8 @@ public final class AudioCapture {
             sRecord.release();
             sRecord = null;
         }
-        if (sThread != null) {
-            sThread = null;
-        }
     }
 
-    /** C++ 实现：src/voice/kws_engine_jni.cpp */
+    /** C++ 实现：src/voice/kws_engine.cpp 的 Java_com_yiban_elder_AudioCapture_onPcm */
     private static native void onPcm(short[] samples, int count);
 }
