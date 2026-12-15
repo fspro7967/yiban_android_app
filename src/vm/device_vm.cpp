@@ -791,8 +791,8 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
 
     if (Platform::isAndroid()) {
         // 闹钟服务已经念过这句了（全屏界面被顶起来时 QML 会再调一次 speak），
-        // 20 秒内不重复，否则同一句话连念两遍像卡带。用户主动点的不受限制。
-        if (!manual && Platform::wasSpokenRecently(20000))
+        // 20 秒内不重复，否则同一句话连念两遍像卡带。用户主动点的和呼救播报不受限制。
+        if (!manual && !emergency && Platform::wasSpokenRecently(20000))
             return;
         if (!Platform::canSpeak()) {
             emit commandRejected(QStringLiteral("audio_unavailable"),

@@ -177,7 +177,8 @@ void VoiceVM::handleWakeWord(const QString &word)
     emit utteranceChanged();
     setState(QStringLiteral("thinking"));
     restartIdleTimer();
-    say(QStringLiteral("我在，您说。"), QStringLiteral("wake"));
+    // manual 前缀：唤醒是老人主动喊的，夜间安静和 20 秒去重都不该拦（见 DeviceVM::doSpeak）
+    say(QStringLiteral("我在，您说。"), QStringLiteral("manual-wake"));
 }
 
 void VoiceVM::handleUtterance(const QString &text)

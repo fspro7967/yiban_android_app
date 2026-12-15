@@ -5,11 +5,13 @@
 #include "platform.h"
 
 #include <QDebug>
+#include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QtConcurrent>
@@ -39,8 +41,32 @@ QStringList modelFiles()
         QStringLiteral("decoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
         QStringLiteral("joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"),
         QStringLiteral("tokens.txt"),
-        QStringLiteral("keywords.txt"),
     };
+}
+
+// 词表单独处理：AssetExtractor 只比对上次提取的清单，文件名不变就不会更新，
+// 而词表和阈值要反复调。所以每次加载都用 APK 里的版本覆盖私有目录里的旧文件。
+const QString kKeywordsFile = QStringLiteral("keywords.txt");
+
+bool refreshKeywords(const QString &assetDir, const QString &targetDir, QString *err)
+{
+    QFile source(assetDir + QLatin1Char('/') + kKeywordsFile);
+    if (!source.open(QIODevice::ReadOnly)) {
+        *err = QStringLiteral("无法读取词表: %1").arg(source.fileName());
+        return false;
+    }
+    const QByteArray content = source.readAll();
+    if (content.trimmed().isEmpty()) {
+        *err = QStringLiteral("词表是空的: %1").arg(source.fileName());
+        return false;
+    }
+    QSaveFile target(targetDir + QLatin1Char('/') + kKeywordsFile);
+    if (!target.open(QIODevice::WriteOnly) || target.write(content) != content.size()
+            || !target.commit()) {
+        *err = QStringLiteral("无法写入词表: %1").arg(target.fileName());
+        return false;
+    }
+    return true;
 }
 
 QString modelRootDir()
@@ -95,7 +121,7 @@ bool KwsEngine::init(const QString &modelDir, float threshold)
 
     // 缺文件要报出来：以前是静默 NULL，现场只会看到"唤醒词失灵"。
     QStringList missing;
-    const QStringList files = modelFiles();
+    const QStringList files = modelFiles() << kKeywordsFile;
     for (const QString &name : files) {
         const QString path = modelDir + QLatin1Char('/') + name;
         if (!QFileInfo::exists(path))
@@ -198,6 +224,10 @@ void KwsEngine::initAsync()
         QString err;
         if (!AssetExtractor::ensureExtracted(assetDir, targetDir, modelFiles(), &err)) {
             qWarning().noquote() << "kws: 资产提取失败" << err;
+            return false;
+        }
+        if (!refreshKeywords(assetDir, targetDir, &err)) {
+            qWarning().noquote() << "kws: 词表更新失败" << err;
             return false;
         }
         return init(targetDir);

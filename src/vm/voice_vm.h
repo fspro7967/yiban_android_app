@@ -48,7 +48,6 @@ public:
     static VoiceVM *instance();
     static VoiceVM *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 
-    explicit VoiceVM(QObject *parent = nullptr);
     ~VoiceVM() override;
 
     QString state() const;
@@ -105,6 +104,10 @@ private slots:
     void onIdleTimeout();
 
 private:
+    // 必须是私有的：构造函数公开时，Qt 会绕过 create() 直接 new 一个给 QML，
+    // 结果设置页开关和 DeviceVM 的播报/呼救连线不在同一个对象上（喊醒了也没反应）。
+    explicit VoiceVM(QObject *parent = nullptr);
+
     void setState(const QString &state);
     void restartIdleTimer();
     void syncEngineState();
