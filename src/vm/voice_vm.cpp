@@ -1,5 +1,6 @@
-﻿#include "voice_vm.h"
+#include "voice_vm.h"
 
+#include "voice/kws_logic.h"
 #include "voice/voice_engine.h"
 
 #include <QCoreApplication>
@@ -9,18 +10,9 @@
 
 namespace {
 
-// 呼救词：命中就直接进 SOS，不经过 agent（ADR-0001）。
-// 只放"一定会说"的词；宁可少，不可误——误触发会真的打电话给家人。
-const char *const kSosWords[] = {"救命", "救救我", "我不行了"};
-
-bool containsSosWord(const QString &text)
-{
-    for (const char *word : kSosWords) {
-        if (text.contains(QString::fromUtf8(word)))
-            return true;
-    }
-    return false;
-}
+// 呼救词表只有一份，在 src/voice/kws_logic.cpp：KWS 命中的显示词和这里
+// 识别出来的整句必须用同一份表，否则会出现"喊了救命、KWS 当唤醒词、整句又当呼救"
+// 两边不一致的情况（审计 P0-1）。
 
 } // namespace
 
@@ -189,7 +181,7 @@ void VoiceVM::handleUtterance(const QString &text)
     m_lastUtterance = trimmed;
     emit utteranceChanged();
 
-    if (containsSosWord(trimmed)) {
+    if (KwsLogic::containsSosWord(trimmed)) {
         say(QStringLiteral("我在，马上联系家人。"), QStringLiteral("sos"));
         emit sosWordHeard(trimmed);
     } else {

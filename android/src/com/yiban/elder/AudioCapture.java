@@ -15,20 +15,36 @@ import android.util.Log;
  *   - 本类只采集，不判断"听到了什么"——关键词判定在 src/voice/kws_engine.cpp；
  *   - 采集线程的异常一律降级为"停止采集"，绝不抛给调用方（老人端不能因为麦克风
  *     被别的 App 占用就崩）；
- *   - 灭屏后能否继续采，取决于有没有前台服务；这里只管音频本身。
+ *   - 灭屏后能否继续采，取决于有没有前台服务（W3，ListenService）；这里只管音频本身。
  *
- * C++ 侧入口：Java_com_yiban_elder_AudioCapture_onPcm(short[], int)，
- * 见 src/voice/kws_engine_jni.cpp。
+ * 并发约定（审计 P0-3 / P2-2）：
+ *   - 每个会话有自己的 AudioRecord 和 running 标志，由采集线程在 finally 里释放；
+ *   - start() 先等上一次的线程彻底退出，再建新会话，避免两个线程交替喂同一引擎；
+ *   - stop() 先 rec.stop() 让阻塞的 read 立刻返回，再 join；不在这里 release。
+ *
+ * C++ 入口：src/voice/kws_engine.cpp 末尾的 Java_com_yiban_elder_AudioCapture_onPcm。
  */
 public final class AudioCapture {
 
-    private static final String TAG = "AudioCapture";
+    private static final String TAG = "kws.AudioCapture";
     /** 与 kws_engine.cpp 的 kSampleRate 必须一致。 */
     private static final int SAMPLE_RATE = 16000;
+    /** 每次读 100 ms，单位是样本数。读得太长会拖长 stop 的等待，也让 overrun 更容易。 */
+    private static final int CHUNK_SAMPLES = SAMPLE_RATE / 10;
 
-    private static AudioRecord sRecord;
-    private static Thread sThread;
-    private static volatile boolean sRunning;
+    private static final class Session {
+        final AudioRecord rec;
+        volatile boolean running = true;
+        Thread thread;
+
+        Session(AudioRecord rec) {
+            this.rec = rec;
+        }
+    }
+
+    /** 只在 synchronized 方法里读写。 */
+    private static Session sSession;
+    private static Thread sLastThread;
 
     private AudioCapture() {
     }
@@ -42,91 +58,131 @@ public final class AudioCapture {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** 开始采集。重复调用是安全的；没有权限时返回 false。 */
+    /** 开始采集。重复调用是安全的；没有权限或麦克风不可用时返回 false。 */
     public static synchronized boolean start(Context ctx) {
-        if (sRunning) {
+        if (sSession != null && sSession.running) {
             return true;
+        }
+        if (sLastThread != null && sLastThread.isAlive()) {
+            // 上一个会话还没收尾：等它彻底退出再开新的，否则两个线程会抢着读
+            try {
+                sLastThread.join(1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (sLastThread.isAlive()) {
+                Log.w(TAG, "旧采集线程未退出，暂不重启");
+                return false;
+            }
         }
         if (!canRecord(ctx)) {
             Log.w(TAG, "没有 RECORD_AUDIO 权限，不采集");
             return false;
         }
 
-        final int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE,
+        // getMinBufferSize 返回的是字节数；环形缓冲给 1 秒，留足 overrun 余量。
+        final int minBytes = AudioRecord.getMinBufferSize(SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        if (minBuf <= 0) {
+        if (minBytes <= 0) {
             Log.w(TAG, "设备不支持 16 kHz 单声道采集");
             return false;
         }
-        final int bufSize = Math.max(minBuf, SAMPLE_RATE / 2); // 至少 0.5 秒，减少欠载
+        final int bufBytes = Math.max(minBytes, SAMPLE_RATE * 2);
 
+        final AudioRecord rec;
         try {
-            sRecord = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT, bufSize * 2);
-        } catch (SecurityException e) {
-            Log.w(TAG, "创建 AudioRecord 被拒: " + e.getMessage());
-            sRecord = null;
+            rec = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "创建 AudioRecord 失败: " + e);
             return false;
         }
-        if (sRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+        if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+            rec.release();
             Log.w(TAG, "AudioRecord 未能初始化");
-            sRecord.release();
-            sRecord = null;
+            return false;
+        }
+        try {
+            rec.startRecording();
+        } catch (IllegalStateException e) {
+            rec.release();
+            Log.w(TAG, "startRecording 抛出异常: " + e);
+            return false;
+        }
+        // 麦克风被通话/别的 App 占用时，startRecording 不抛异常，只是状态还停在 STOPPED。
+        if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
+            Log.w(TAG, "麦克风被占用，startRecording 未生效");
+            rec.release();
             return false;
         }
 
-        sRunning = true;
-        sRecord.startRecording();
-        sThread = new Thread(() -> loop(bufSize), "yiban-audio-capture");
-        sThread.start();
+        final Session s = new Session(rec);
+        s.thread = new Thread(() -> loop(s), "yiban-audio-capture");
+        sSession = s;
+        sLastThread = s.thread;
+        s.thread.start();
+        Log.i(TAG, "开始采集");
         return true;
     }
 
-    private static void loop(int bufSize) {
-        final short[] buffer = new short[bufSize];
-        while (sRunning) {
-            final int read = sRecord.read(buffer, 0, buffer.length);
-            if (read <= 0) {
+    private static void loop(Session s) {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+        final short[] buffer = new short[CHUNK_SAMPLES];
+        int zeroReads = 0;
+        try {
+            while (s.running) {
+                final int read = s.rec.read(buffer, 0, buffer.length);
                 if (read < 0) {
-                    Log.w(TAG, "AudioRecord.read 返回 " + read + "，停止采集");
+                    Log.w(TAG, "read=" + read + "，停止采集");
                     break;
                 }
-                continue;
+                if (read == 0) {
+                    // 防忙等：读不到数据时不要空转占满一个核
+                    if (++zeroReads > 50) {
+                        Log.w(TAG, "连续读到 0，判定麦克风不可用");
+                        break;
+                    }
+                    Thread.sleep(20);
+                    continue;
+                }
+                zeroReads = 0;
+                onPcm(buffer, read);
             }
-            // 直接交给 C++；失败不重试，也不抛异常
-            onPcm(buffer, read);
-        }
-        // 这里不要拿 AudioCapture.class 的锁：stop() 正握着它等本线程退出，会死锁。
-        sRunning = false;
-    }
-
-    /**
-     * 停止采集。重复调用是安全的。
-     *
-     * 顺序很重要：先让循环退出并 join，再 release。反过来的话，采集线程可能正卡在
-     * read() 里、对着已经释放的 AudioRecord 继续读，直接抛 IllegalStateException。
-     */
-    public static synchronized void stop() {
-        sRunning = false;
-        final Thread t = sThread;
-        sThread = null;
-        if (t != null && t != Thread.currentThread()) {
+        } catch (Throwable t) {
+            // 包括 UnsatisfiedLinkError：采集线程里未捕获的 Throwable 会杀掉整个进程，
+            // 闹钟/SOS/设备心跳都会跟着挂，所以这里必须兜住。
+            Log.w(TAG, "采集线程异常，停止采集", t);
+        } finally {
+            s.running = false;   // 只改本会话的标志
             try {
-                t.join(500);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        if (sRecord != null) {
-            try {
-                sRecord.stop();
+                s.rec.stop();
             } catch (IllegalStateException ignored) {
                 // 没在录的时候 stop 会抛，忽略即可
             }
-            sRecord.release();
-            sRecord = null;
+            s.rec.release();     // 由采集线程负责释放
         }
+    }
+
+    /** 停止采集。重复调用是安全的。 */
+    public static synchronized void stop() {
+        final Session s = sSession;
+        sSession = null;
+        if (s == null) {
+            return;
+        }
+        s.running = false;
+        try {
+            s.rec.stop();   // 让阻塞的 read 立即返回
+        } catch (IllegalStateException ignored) {
+        }
+        if (s.thread != null && s.thread != Thread.currentThread()) {
+            try {
+                s.thread.join(1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        Log.i(TAG, "停止采集");
     }
 
     /** C++ 实现：src/voice/kws_engine.cpp 的 Java_com_yiban_elder_AudioCapture_onPcm */
