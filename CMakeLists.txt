@@ -138,6 +138,9 @@ set(VM_SOURCES
         src/vm/voice_vm.cpp
         src/voice/voice_engine.h
         src/voice/voice_engine.cpp
+        # AG2 · S4：呼救词/关键词解析的纯逻辑，桌面单测和 VoiceVM 共用（不依赖 sherpa）
+        src/voice/kws_logic.h
+        src/voice/kws_logic.cpp
         src/vm/facade_errors.h
         src/comm/app_settings.h
         src/comm/app_settings.cpp
@@ -185,6 +188,9 @@ if(ANDROID)
             src/speechsynthesizer.cpp
             src/alarm_tts.h
             src/alarm_tts.cpp
+            # AG2 · S4 唤醒词：sherpa-onnx 的 KeywordSpotter，只在 Android 编
+            src/voice/kws_engine.h
+            src/voice/kws_engine.cpp
     )
 endif()
 
