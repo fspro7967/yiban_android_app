@@ -8,6 +8,9 @@ QStringList sosWords()
         QStringLiteral("救命"),
         QStringLiteral("救救我"),
         QStringLiteral("我不行了"),
+        // KWS 的呼救词要求连喊两遍（见 docs/语音唤醒词_S4_设计.md），
+        // 显示词是"救命救命"，这里要在表里，否则会被当成唤醒词。
+        QStringLiteral("救命救命"),
     };
     return words;
 }
