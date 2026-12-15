@@ -3,6 +3,7 @@
 #include "voice_engine.h"
 
 #include <QString>
+#include <QFuture>
 
 #include <atomic>
 #include <vector>
@@ -22,13 +23,13 @@ public:
     explicit KwsEngine(QObject *parent = nullptr);
     ~KwsEngine() override;
 
-    // 从模型目录加载。目录里要有官方原名的 4 个文件 + keywords.txt：
-    //   tokens.txt
-    //   encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx
-    //   decoder-epoch-12-avg-2-chunk-16-left-64.onnx
-    //   joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx
-    //   keywords.txt（自己生成，见 docs/语音唤醒词_S4_设计.md）
+    // 从模型目录加载（同步阻塞；调用方自己放到后台线程）。加载成功只把句柄准备好，
+    // 就绪标志与 g_current 由 initAsync 的回主线程回调设置（见下）。
     bool init(const QString &modelDir, float threshold = 0.10f);
+
+    // 后台提取 assets + 加载模型；完成后在主线程置 ready 并 emit readyChanged()。
+    // VoiceVM 构造函数里调，不能阻塞 UI（和 AlarmTtsRenderer 同一套写法）。
+    void initAsync();
 
     bool available() const override;
     void startListening() override;
@@ -39,6 +40,8 @@ public:
 
 private:
     bool m_ready = false;
+    bool m_initializing = false;
+    QFuture<bool> m_initFuture;   // 析构时等后台加载结束，避免 worker 用到已析构的 this
 
     const SherpaOnnxKeywordSpotter *m_spotter = nullptr;
     const SherpaOnnxOnlineStream *m_stream = nullptr;

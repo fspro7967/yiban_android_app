@@ -87,6 +87,12 @@ bool canListen();
 void startVoiceListening();
 void stopVoiceListening();
 
+// AG2 · S4：唤醒词采集开关（AudioRecord，16 kHz 单声道 PCM 交给 KwsEngine）。
+// 返回是否真的开起来了：没有麦克风权限、麦克风被占用、设备不支持都是 false。
+// 桌面恒返回 false。
+bool startAudioCapture();
+void stopAudioCapture();
+
 // B2-2：连着灯板时起前台服务保活（connectedDevice 类型，常驻通知），断开时停掉。
 void startConnectionService();
 void stopConnectionService();

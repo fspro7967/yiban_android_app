@@ -1,5 +1,9 @@
 #include "voice_engine.h"
 
+#if defined(Q_OS_ANDROID)
+#include "kws_engine.h"
+#endif
+
 VoiceEngine::VoiceEngine(QObject *parent)
     : QObject(parent)
 {
@@ -42,5 +46,13 @@ public:
 
 VoiceEngine *createVoiceEngine(QObject *parent)
 {
+#if defined(Q_OS_ANDROID)
+    // 模型提取 + ONNX 加载放后台线程（assets 是 4.5 MB，主线程同步解压会卡界面）。
+    // initAsync 完成后回主线程置 ready 并发 readyChanged，VoiceVM 据此刷新 state。
+    auto *kws = new KwsEngine(parent);
+    kws->initAsync();
+    return kws;
+#else
     return new NullEngine(parent);
+#endif
 }

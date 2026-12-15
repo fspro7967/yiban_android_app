@@ -438,6 +438,29 @@ void stopVoiceListening()
 #endif
 }
 
+// AG2 · S4：唤醒词采集。Java 侧是 com.yiban.elder.AudioCapture（自己管 AudioRecord、
+// 权限、占用检查），这里只负责把 Context 传过去并返回成功/失败。
+bool startAudioCapture()
+{
+#ifdef Q_OS_ANDROID
+    const QJniObject context = activityContext();
+    if (!context.isValid())
+        return false;
+    return QJniObject::callStaticMethod<jboolean>(
+            "com/yiban/elder/AudioCapture", "start",
+            "(Landroid/content/Context;)Z", context.object());
+#else
+    return false;
+#endif
+}
+
+void stopAudioCapture()
+{
+#ifdef Q_OS_ANDROID
+    QJniObject::callStaticMethod<void>("com/yiban/elder/AudioCapture", "stop", "()V");
+#endif
+}
+
 void startConnectionService()
 {
 #ifdef Q_OS_ANDROID

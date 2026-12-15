@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QQmlEngine>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QTimer>
 
 // 呼救词表只有一份，在 src/voice/kws_logic.cpp：KWS 命中的显示词和这里
@@ -45,12 +46,20 @@ VoiceVM::VoiceVM(QObject *parent)
             [this](const QString &code, const QString &message) {
                 handleEngineError(code, message);
             });
+    // 后端在后台加载模型，加载完（或失败）会发 readyChanged；这里刷新 state，
+    // 否则启动后 state 会一直停在 unavailable（审计 P1-2）。
+    connect(m_engine, &VoiceEngine::readyChanged, this, [this] { syncEngineState(); });
 
     m_idleTimer = new QTimer(this);
     m_idleTimer->setSingleShot(true);
     connect(m_idleTimer, &QTimer::timeout, this, &VoiceVM::onIdleTimeout);
 
-    m_state = m_engine->available() ? QStringLiteral("idle") : QStringLiteral("unavailable");
+    // 常开麦克风默认关闭，必须由用户在设置里明确打开（审计 P1-4）。
+    m_enabled = QSettings().value(QStringLiteral("voice/listenEnabled"), false).toBool();
+    if (!m_engine->available())
+        m_state = QStringLiteral("unavailable");
+    else
+        m_state = m_enabled ? QStringLiteral("idle") : QStringLiteral("off");
 }
 
 VoiceVM::~VoiceVM() = default;
@@ -95,6 +104,7 @@ void VoiceVM::setEnabled(bool enabled)
     if (m_enabled == enabled)
         return;
     m_enabled = enabled;
+    QSettings().setValue(QStringLiteral("voice/listenEnabled"), enabled);
     emit enabledChanged();
     syncEngineState();
 }
@@ -141,8 +151,10 @@ void VoiceVM::say(const QString &text, const QString &tag)
     const QString spoken = cleanForSpeech(text);
     if (spoken.isEmpty())
         return;
-    if (m_pauseWhileSpeaking && m_state == QLatin1String("listening") && m_engine)
-        m_engine->stopListening();     // 播报期间暂停监听，避免自己的声音被当成用户说话
+    // 播报期间必须暂停真正的采集，不只是切状态：不然 AudioRecord 一直在录，
+    // Android 12+ 状态栏麦克风绿点常亮（审计 P1-5）。thinking/off 状态下停也只是无害空操作。
+    if (m_pauseWhileSpeaking && m_engine && m_state != QLatin1String("speaking"))
+        m_engine->stopListening();
     m_speaking = true;
     setState(QStringLiteral("speaking"));
     emit speechRequested(spoken, tag);
@@ -165,7 +177,8 @@ void VoiceVM::handleWakeWord(const QString &word)
     emit utteranceChanged();
     setState(QStringLiteral("thinking"));
     restartIdleTimer();
-    say(QStringLiteral("我在，您说。"), QStringLiteral("wake"));
+    // manual 前缀：唤醒是老人主动喊的，夜间安静和 20 秒去重都不该拦（见 DeviceVM::doSpeak）
+    say(QStringLiteral("我在，您说。"), QStringLiteral("manual-wake"));
 }
 
 void VoiceVM::handleUtterance(const QString &text)
@@ -244,6 +257,7 @@ void VoiceVM::syncEngineState()
         return;
     }
     if (m_state == QLatin1String("thinking")) {
+        m_engine->startListening();
         setState(QStringLiteral("listening"));
         return;
     }

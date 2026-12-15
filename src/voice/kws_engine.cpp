@@ -1,13 +1,20 @@
 #include "kws_engine.h"
 
+#include "assetextractor.h"
 #include "kws_logic.h"
+#include "platform.h"
 
 #include <QDebug>
+#include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QStringList>
+#include <QtConcurrent>
 
 #include <cstring>
 
@@ -22,15 +29,51 @@ namespace {
 // 采集与模型都按 16 kHz 单声道；AudioCapture.java 里写死了同样的值。
 constexpr int kSampleRate = 16000;
 
+// 与 android/assets/models/ 下的目录同名：assets:/models/kws-... → 私有目录同名
+constexpr char kAssetDirName[] = "kws-zipformer-wenetspeech-3.3M";
+
 // 官方包里的文件名带训练后缀，直接用原名，省掉一步人工改名。
-// 放进 assets 时：android/assets/models/kws-zipformer-wenetspeech-3.3M/
-const char *const kModelFiles[] = {
-    "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-    "decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
-    "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-    "tokens.txt",
-    "keywords.txt",
-};
+// assets:/ 引擎不能列目录，清单必须显式给出（AssetExtractor 也要求）。
+QStringList modelFiles()
+{
+    return {
+        QStringLiteral("encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"),
+        QStringLiteral("decoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
+        QStringLiteral("joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"),
+        QStringLiteral("tokens.txt"),
+    };
+}
+
+// 词表单独处理：AssetExtractor 只比对上次提取的清单，文件名不变就不会更新，
+// 而词表和阈值要反复调。所以每次加载都用 APK 里的版本覆盖私有目录里的旧文件。
+const QString kKeywordsFile = QStringLiteral("keywords.txt");
+
+bool refreshKeywords(const QString &assetDir, const QString &targetDir, QString *err)
+{
+    QFile source(assetDir + QLatin1Char('/') + kKeywordsFile);
+    if (!source.open(QIODevice::ReadOnly)) {
+        *err = QStringLiteral("无法读取词表: %1").arg(source.fileName());
+        return false;
+    }
+    const QByteArray content = source.readAll();
+    if (content.trimmed().isEmpty()) {
+        *err = QStringLiteral("词表是空的: %1").arg(source.fileName());
+        return false;
+    }
+    QSaveFile target(targetDir + QLatin1Char('/') + kKeywordsFile);
+    if (!target.open(QIODevice::WriteOnly) || target.write(content) != content.size()
+            || !target.commit()) {
+        *err = QStringLiteral("无法写入词表: %1").arg(target.fileName());
+        return false;
+    }
+    return true;
+}
+
+QString modelRootDir()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + QStringLiteral("/models");
+}
 
 // 同时保护 g_current 和 sherpa 句柄：JNI 线程、引擎析构、start/stop 都要拿它。
 QMutex g_mutex;
@@ -47,6 +90,10 @@ KwsEngine::KwsEngine(QObject *parent)
 
 KwsEngine::~KwsEngine()
 {
+    // 后台加载还在跑就先等它结束：worker 抓着 this，提前销毁会 UAF。
+    if (m_initializing && m_initFuture.isRunning())
+        m_initFuture.waitForFinished();
+
     // 先停采集：采集线程可能正等着 g_mutex，必须先让它退出再拿锁，否则死锁。
     stopListening();
 
@@ -74,10 +121,11 @@ bool KwsEngine::init(const QString &modelDir, float threshold)
 
     // 缺文件要报出来：以前是静默 NULL，现场只会看到"唤醒词失灵"。
     QStringList missing;
-    for (const char *name : kModelFiles) {
-        const QString path = modelDir + QLatin1Char('/') + QLatin1String(name);
+    const QStringList files = modelFiles() << kKeywordsFile;
+    for (const QString &name : files) {
+        const QString path = modelDir + QLatin1Char('/') + name;
         if (!QFileInfo::exists(path))
-            missing << QLatin1String(name);
+            missing << name;
     }
     if (!missing.isEmpty()) {
         const QString detail = QStringLiteral("唤醒词模型缺文件（%1）：%2 %3")
@@ -135,17 +183,56 @@ bool KwsEngine::init(const QString &modelDir, float threshold)
         return false;
     }
 
-    m_ready = true;
-    {
-        QMutexLocker lock(&g_mutex);
-        g_current = this;
-    }
     qInfo().noquote() << "kws: 模型已加载" << modelDir << "threshold=" << threshold;
     return true;
 #else
     Q_UNUSED(modelDir)
     Q_UNUSED(threshold)
     return false;
+#endif
+}
+
+void KwsEngine::initAsync()
+{
+#if defined(Q_OS_ANDROID)
+    if (m_initializing || m_ready)
+        return;
+    m_initializing = true;
+
+    const QString assetDir = QStringLiteral("assets:/models/") + QLatin1String(kAssetDirName);
+    const QString targetDir = modelRootDir() + QLatin1Char('/') + QLatin1String(kAssetDirName);
+
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        m_initializing = false;
+        if (!watcher->result()) {
+            // init 里已经 emit 过具体错误；这里只刷新一次可用性
+            emit readyChanged();
+            return;
+        }
+        // ready 和 g_current 只在主线程置位（审计 P1-2）
+        {
+            QMutexLocker lock(&g_mutex);
+            g_current = this;
+        }
+        m_ready = true;
+        qInfo().noquote() << "kws: 唤醒词就绪";
+        emit readyChanged();
+    });
+    m_initFuture = QtConcurrent::run([this, assetDir, targetDir]() -> bool {
+        QString err;
+        if (!AssetExtractor::ensureExtracted(assetDir, targetDir, modelFiles(), &err)) {
+            qWarning().noquote() << "kws: 资产提取失败" << err;
+            return false;
+        }
+        if (!refreshKeywords(assetDir, targetDir, &err)) {
+            qWarning().noquote() << "kws: 词表更新失败" << err;
+            return false;
+        }
+        return init(targetDir);
+    });
+    watcher->setFuture(m_initFuture);
 #endif
 }
 
@@ -156,16 +243,26 @@ bool KwsEngine::available() const
 
 void KwsEngine::startListening()
 {
-    // 真正的开麦由 Platform 层负责（下一份 PR 接线）；这里只切标志。
-    if (!m_ready)
+    if (!m_ready || m_listening)
         return;
+    // 真正开麦：AudioRecord 在 Java 侧，由 Platform 层统一切过去（没有权限/被占用返回 false）
+    if (!Platform::startAudioCapture()) {
+        qWarning().noquote() << "kws: 麦克风打不开（无权限或被占用）";
+        emit errorOccurred(QStringLiteral("mic_unavailable"),
+                           QStringLiteral("麦克风打不开，唤醒词暂时听不到"));
+        return;
+    }
     m_listening = true;
     qInfo().noquote() << "kws: 开始监听";
 }
 
 void KwsEngine::stopListening()
 {
-    m_listening = false;
+    if (m_listening) {
+        Platform::stopAudioCapture();
+        m_listening = false;
+        qInfo().noquote() << "kws: 停止监听";
+    }
 #if defined(Q_OS_ANDROID)
     QMutexLocker lock(&g_mutex);
     if (m_spotter && m_stream)
