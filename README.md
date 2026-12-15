@@ -287,9 +287,9 @@ qml 页面 ──调用──▶ ReminderVM / PlanVM / RecordVM / SyncVM / Devic
   收到了也只是显示在管理后台，不会改提醒状态（`TerminalBridge` 待写）。App 退到后台或息屏时
   Qt 会暂停事件循环，心跳停发，要常驻得等前台服务。蓝牙权限由 Qt Bluetooth 模块在打包时自动写进 Manifest。
 - 大模型问答（`AssistantVM`）只能在管理后台试发，还没有接语音输入和朗读。
-- 唤醒词（“小伴小伴” / 喊“救命”）**还不能用**：`VoiceVM` 门面已合入，但引擎工厂仍返回 `NullEngine`。
-  KWS 引擎和麦克风采集在 PR #17，开麦接线和设置页开关“叫一声就应”在 PR #18，都还没合并。
-  #18 审计结论是先改再合（[审计报告](https://github.com/fspro7967/yiban_android_app/blob/33a85e6c3e8fe24fb3ccc84e3fcd293bf798e209/docs/%E5%AE%A1%E8%AE%A1_PR18_%E5%94%A4%E9%86%92%E8%AF%8D%E6%8E%A5%E7%BA%BF.md)）。唤醒后听一句话、灭屏后喊醒还没做。
+- 唤醒词（“小伴小伴”）在 main 上**还不能用**：KWS 引擎和麦克风采集已合入（PR #17），但引擎工厂仍返回 `NullEngine`。
+  开麦接线和设置页开关“叫一声就应”在 PR #18，真机上已能喊醒，还有几条必改项没做完（[审计报告](https://github.com/fspro7967/yiban_android_app/blob/cbc2de0952c99331abab415f780f5884c672ea37/docs/%E5%AE%A1%E8%AE%A1_PR18_%E5%94%A4%E9%86%92%E8%AF%8D%E6%8E%A5%E7%BA%BF.md)）。喊“救命”呼救暂时拿掉了，
+  要等可取消的确认做好；唤醒后听一句话、灭屏后喊醒也还没做。
 - 新建页面向老人只暴露“每天 / 每周 / 每月 / 仅一次”四种常用重复（对应规则 JSON 见规范 §6）；
   interval / course / meal_offset 不进端上，更适合放到照护者端或后续“高级选项”。
 - 应用为竖屏锁定；若后续要做平板/横屏，需要重新排 2×2 入口与统计图。

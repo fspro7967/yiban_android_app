@@ -13,14 +13,14 @@ App 侧接口见 `src/vm/voice_vm.h`（语音门面）和 `src/voice/voice_engin
 
 ## 和现有代码的关系（先看这段，避免重复造）
 
-> 2026-12-14 按 [PR #17 审计报告](https://github.com/fspro7967/yiban_android_app/blob/052fcc0d8b8dfbdf006a64e9a47e639ef063868c/docs/%E5%AE%A1%E8%AE%A1_PR17_%E5%94%A4%E9%86%92%E8%AF%8DKWS.md) 校正，12-15 按 [PR #18 审计报告](https://github.com/fspro7967/yiban_android_app/blob/33a85e6c3e8fe24fb3ccc84e3fcd293bf798e209/docs/%E5%AE%A1%E8%AE%A1_PR18_%E5%94%A4%E9%86%92%E8%AF%8D%E6%8E%A5%E7%BA%BF.md) 更新进度。原表把识别写成 WhisperManager，
+> 2026-12-14 按 [PR #17 审计报告](../../docs/审计_PR17_唤醒词KWS.md) 校正，12-15 按 [PR #18 审计报告](https://github.com/fspro7967/yiban_android_app/blob/cbc2de0952c99331abab415f780f5884c672ea37/docs/%E5%AE%A1%E8%AE%A1_PR18_%E5%94%A4%E9%86%92%E8%AF%8D%E6%8E%A5%E7%BA%BF.md) 更新进度。原表把识别写成 WhisperManager，
 > 这是错的（提交 `fb9f0dc` 的说明也写错了）：WhisperManager 没有编进 CMake，而且 `language` 写死为 `"en"`。
 
 | 能力 | 现状（代码位置） | 结论 |
 |---|---|---|
 | **合成 TTS** | `SpeechSynthesizer`（sherpa-onnx + vits-icefall-zh-aishell3，离线）→ `AlarmTts` 预渲染到点播报；其他播报走系统 TTS（`DeviceVM::doSpeak`） | 已有，**不要重写** |
 | **识别 ASR** | 系统 `SpeechRecognizer`（B2-9，`YibanPlatform.startListening` / `Platform::startVoiceListening`），3 秒超时；**只用于提醒页的语音确认**，结果由 `DeviceVM::onVoiceResult` 独占 | 已有，但**还不能给对话用**：唤醒后的整句识别需要按调用方分发结果（#17 审计 P1-1） |
-| **唤醒词 KWS** | PR #17（待合）：`src/voice/kws_engine.*` + `AudioCapture.java`；PR #18（待合）：接线、模型进 assets、设置页开关。APK 已能编译打包，未上真机 | #17 的 P0 已改；#18 先改再合 |
+| **唤醒词 KWS** | ✅ `src/voice/kws_engine.*` + `AudioCapture.java`（PR #17 已合）；PR #18（待合）：接线、模型进 assets、设置页开关，真机已能喊醒 | #18 还有必改项没做完 |
 | **语音门面** | ✅ `src/vm/voice_vm.*`（PR #14/#15 已合），引擎工厂在 main 上返回 `NullEngine`，PR #18 在 Android 上换成 `KwsEngine` | 已有 |
 | **前台服务保活** | 现有 `AlarmService`（mediaPlayback）、`ConnectionService`（connectedDevice）；**没有麦克风类** | W3 要补 `ListenService`（microphone） |
 
@@ -117,7 +117,8 @@ App 端（PR #17、#18）的词表是模型目录里的 `keywords.txt`，要注�
   只用连喊两遍的“救命救命”，不要放单次“救命”；新增呼救词还要同时加进 `src/voice/kws_logic.cpp`，
   否则会被当成普通唤醒词；
 - 官方模型包里没有现成的 `keywords.txt`，要用 sherpa 的 `text2token` 按 `tokens.txt` 生成；
-- PR #18 目前的写法，改了词表再覆盖安装**不会生效**（#18 审计 A-5）。修好之前，测试时要先清除应用数据；
+- 可取消的呼救确认做好之前（#18 审计 A-1），assets 的词表**只放“小伴小伴”**，不要把 `kws_keywords.txt` 整个拷过去：
+  里面的呼救词命中后会直接打电话、发短信；
 - 同一个模型的官方示例参数是 `num_threads=1、keywords_score=3.0、keywords_threshold=0.1`，
   调阈值之前先对齐这组参数。0.25 和 0.05 的对比实验目前还没有记录，补跑后写进下面的“已验证”表。
 
@@ -142,9 +143,9 @@ App 端（PR #17、#18）的词表是模型目录里的 `keywords.txt`，要注�
 ## 下一步（按顺序）
 
 1. ✅ **`src/vm/voice_vm.{h,cpp}`**：语音门面（`utteranceRecognized` / `sosWordHeard` / `state`），PR #14/#15 已合
-2. 🟡 **KWS 引擎 + 麦克风采集**：PR #17，4 条 P0 已改，待合并
+2. ✅ **KWS 引擎 + 麦克风采集**：PR #17 已合
 3. 🟡 **接线第一批**：PR #18，KWS 模型进 assets、后台加载、Platform 层开关麦克风、“叫一声就应”开关和告知。
-   审计结论是先改再合（A-1～A-6）
+   真机已能喊醒；A-1、A-2、A-3、A-4、A-6 还没全部改完
 4. **唤醒后听一句**：先停采集，再起 SpeechRecognizer，结果交给 VoiceVM，完成后恢复采集（#17 审计 P1-1）。
    ASR/TTS 模型怎么打包，仍要先定上面的 A/B/C 方案
 5. **前台服务**（W3）：`ListenService`，`foregroundServiceType=microphone` + `FOREGROUND_SERVICE_MICROPHONE`，
