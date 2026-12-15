@@ -56,7 +56,10 @@ VoiceVM::VoiceVM(QObject *parent)
 
     // 常开麦克风默认关闭，必须由用户在设置里明确打开（审计 P1-4）。
     m_enabled = QSettings().value(QStringLiteral("voice/listenEnabled"), false).toBool();
-    m_state = m_engine->available() ? QStringLiteral("idle") : QStringLiteral("unavailable");
+    if (!m_engine->available())
+        m_state = QStringLiteral("unavailable");
+    else
+        m_state = m_enabled ? QStringLiteral("idle") : QStringLiteral("off");
 }
 
 VoiceVM::~VoiceVM() = default;
