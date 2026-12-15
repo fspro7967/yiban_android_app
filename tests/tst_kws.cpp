@@ -58,7 +58,7 @@ void TestKws::parseKeywordsIgnoresCommentsAndBlanks()
         "\n"
         "   \n"
         "x iǎo b àn @ 小伴小伴 \n"
-        "没有 @ 的一行\n");
+        "没有 at 的一行\n");
     const QStringList words = KwsLogic::displayWordsFromKeywords(content);
     QCOMPARE(words, QStringList({QStringLiteral("小伴小伴")}));
 }
