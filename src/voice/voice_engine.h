@@ -30,6 +30,8 @@ public:
     virtual void stopListening();
 
 signals:
+    // 后端就绪状态变了（模型在后台加载完 / 加载失败）。VoiceVM 收到后刷新 state。
+    void readyChanged();
     // 听到唤醒词
     void wakeWordDetected(const QString &word);
     // 唤醒后识别出的一整句话
@@ -40,5 +42,5 @@ signals:
     void errorOccurred(const QString &code, const QString &message);
 };
 
-// 工厂：当前返回 NullEngine。接 sherpa 时在这里换实现，VoiceVM 不用动。
+// 工厂：桌面返回 NullEngine，Android 返回 KwsEngine（后台加载模型）。VoiceVM 不用动。
 VoiceEngine *createVoiceEngine(QObject *parent = nullptr);

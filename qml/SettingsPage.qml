@@ -203,6 +203,30 @@ Item {
                             color: page.theme.line
                         }
 
+                        // AG2 · S4：常开麦克风的唤醒词监听。默认关闭，打开要明确同意；
+                        // 打开后会一直在本机听「小伴小伴」，声音不上传（VoiceVM 里有隐私说明）。
+                        ToggleRow {
+                            width: parent.width
+                            theme: page.theme
+                            title: "叫一声就应"
+                            subtitle: VoiceVM.enabled
+                                ? "正在本机听「小伴小伴」，声音不上传"
+                                : "打开后说「小伴小伴」就能叫醒它（声音只在本机识别）"
+                            checked: VoiceVM.enabled
+                            onToggled: function (value) {
+                                if (value)
+                                    listenDialog.open()
+                                else
+                                    VoiceVM.enabled = false
+                            }
+                        }
+
+                        Rectangle {
+                            width: parent.width
+                            height: 1
+                            color: page.theme.line
+                        }
+
                         ToggleRow {
                             width: parent.width
                             theme: page.theme
@@ -533,6 +557,19 @@ Item {
         confirmText: "拨打"
         cancelText: "取消"
         onAccepted: page.callCaregiver()
+    }
+
+    // AG2 · S4：常开麦克风的第一次开启告知（审计 P1-4）
+    ConfirmDialog {
+        id: listenDialog
+        theme: page.theme
+        title: "开启「叫一声就应」"
+        message: "开启后会一直在本机用麦克风听「小伴小伴」，这样您喊一声它就会答应。\n\n"
+            + "声音只在手机本地识别，不会上传；会比以前多耗一些电。\n"
+            + "随时可以在这里关掉。"
+        confirmText: "开启"
+        cancelText: "先不开"
+        onAccepted: VoiceVM.enabled = true
     }
 
     ConfirmDialog {

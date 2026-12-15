@@ -189,7 +189,9 @@ QtObject {
     // 权限缺项计数（I3 permissionDiagnostics）：首页提示条和权限页都用这一个函数，两处数字一致。
     // 可选项（只有语音助手用的麦克风）没开不算缺，不在首页催老人。
     function optionalPermission(key) {
-        return key === "microphone"
+        // 麦克风在没开「叫一声就应」时是可选项（首页不催）；一旦开了监听，
+        // 它就成了必需权限——没有它喊"救命"这条安全通道会悄悄失效（审计 P1-4）。
+        return key === "microphone" && !VoiceVM.enabled
     }
 
     function missingPermissions(list) {

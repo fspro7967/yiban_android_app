@@ -112,7 +112,7 @@ private:
     VoiceEngine *m_engine = nullptr;
     QTimer *m_idleTimer = nullptr;
     QString m_state;
-    bool m_enabled = true;
+    bool m_enabled = false;   // 默认关闭：常开麦克风要用户明确同意（审计 P1-4）
     QString m_lastUtterance;
     int m_idleTimeoutSec = 8;
     bool m_pauseWhileSpeaking = true;
