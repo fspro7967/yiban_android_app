@@ -8,13 +8,9 @@
 #include <QRegularExpression>
 #include <QTimer>
 
-namespace {
-
 // 呼救词表只有一份，在 src/voice/kws_logic.cpp：KWS 命中的显示词和这里
 // 识别出来的整句必须用同一份表，否则会出现"喊了救命、KWS 当唤醒词、整句又当呼救"
 // 两边不一致的情况（审计 P0-1）。
-
-} // namespace
 
 VoiceVM *VoiceVM::instance()
 {
