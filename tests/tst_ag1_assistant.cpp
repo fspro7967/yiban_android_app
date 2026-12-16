@@ -26,6 +26,11 @@ private slots:
     void boardFaceMapping();
     void systemPromptIsElderCompanion();
     void evaluationSetFromJson();
+    // 2026-12-16 review 点名的 5 个必改项回归。
+    void relativeDaysResolveToCorrectDate();
+    void weeklyAndMonthlyResolveToSpokenDay();
+    void doseKeepsDecimalAndFullDigits();
+    void confirmationReflectsFinalRule();
 };
 
 #ifndef AG1_CASES_PATH
@@ -46,8 +51,10 @@ void TestAg1Assistant::createPlanFromTypedChinese()
 
     const QVariantMap map = PlanIntent::toMap(r, QStringLiteral("2026-12-16"));
     const QVariantMap rule = map.value(QStringLiteral("rule")).toMap();
+    // review："明天"曾被建成今天 08:00，单测还把这个错误结果写成了正确答案。
+    // 2026-12-16 的明天是 17 号。
     QCOMPARE(rule.value(QStringLiteral("at")).toString(),
-             QStringLiteral("2026-12-16T08:00:00"));
+             QStringLiteral("2026-12-17T08:00:00"));
 }
 
 void TestAg1Assistant::doseAndPeriodParsed()
@@ -169,6 +176,79 @@ void TestAg1Assistant::evaluationSetFromJson()
         ++total;
     }
     QCOMPARE(total, 30);
+}
+
+void TestAg1Assistant::relativeDaysResolveToCorrectDate()
+{
+    // review #2：明天 / 后天必须落在今天之后，而不是今天。
+    const QString today = QStringLiteral("2026-12-16");
+    const PlanIntent::Result tomorrow = PlanIntent::parse(
+        QStringLiteral("明天早上八点提醒我吃降压药"), today);
+    QCOMPARE(PlanIntent::toMap(tomorrow, today).value(QStringLiteral("rule")).toMap()
+             .value(QStringLiteral("at")).toString(), QStringLiteral("2026-12-17T08:00:00"));
+
+    const PlanIntent::Result dayAfter = PlanIntent::parse(
+        QStringLiteral("后天早上九点提醒我测血压"), today);
+    QCOMPARE(PlanIntent::toMap(dayAfter, today).value(QStringLiteral("rule")).toMap()
+             .value(QStringLiteral("at")).toString(), QStringLiteral("2026-12-18T09:00:00"));
+
+    const PlanIntent::Result todayOnly = PlanIntent::parse(
+        QStringLiteral("今天下午三点提醒我喝水"), today);
+    QCOMPARE(PlanIntent::toMap(todayOnly, today).value(QStringLiteral("rule")).toMap()
+             .value(QStringLiteral("at")).toString(), QStringLiteral("2026-12-16T15:00:00"));
+}
+
+void TestAg1Assistant::weeklyAndMonthlyResolveToSpokenDay()
+{
+    // review #3：每周一 / 每月 15 号不能落成今天的星期和日期。
+    const QString today = QStringLiteral("2026-12-16");  // 周三
+    const PlanIntent::Result weekly = PlanIntent::parse(
+        QStringLiteral("每周一早上八点提醒我吃药"), today);
+    QCOMPARE(weekly.ruleKind, QStringLiteral("weekly"));
+    QCOMPARE(weekly.weekday, 1);
+    QCOMPARE(weekly.title, QStringLiteral("吃药"));
+    const QVariantMap wr = PlanIntent::toMap(weekly, today).value(QStringLiteral("rule")).toMap();
+    QCOMPARE(wr.value(QStringLiteral("weekdays")).toList().value(0).toInt(), 1);
+    QVERIFY(weekly.whenText.contains(QStringLiteral("每周一")));
+
+    const PlanIntent::Result monthly = PlanIntent::parse(
+        QStringLiteral("每月15号晚上七点半提醒我吃药"), today);
+    QCOMPARE(monthly.ruleKind, QStringLiteral("monthly"));
+    QCOMPARE(monthly.monthDay, 15);
+    QCOMPARE(monthly.title, QStringLiteral("吃药"));
+    const QVariantMap mr = PlanIntent::toMap(monthly, today).value(QStringLiteral("rule")).toMap();
+    QCOMPARE(mr.value(QStringLiteral("day")).toInt(), 15);
+    QVERIFY(monthly.whenText.contains(QStringLiteral("每月15号")));
+}
+
+void TestAg1Assistant::doseKeepsDecimalAndFullDigits()
+{
+    // review #4：1.5 片不能变 15 片，250 毫升不能变 50 毫升。
+    const PlanIntent::Result decimal = PlanIntent::parse(
+        QStringLiteral("明天早上八点提醒我吃1.5片降压药"));
+    QVERIFY(decimal.ok);
+    QCOMPARE(decimal.dose, QStringLiteral("1.5片"));
+    QCOMPARE(decimal.title, QStringLiteral("吃降压药"));
+
+    const PlanIntent::Result large = PlanIntent::parse(
+        QStringLiteral("每天上午十点提醒我喝250毫升水"));
+    QVERIFY(large.ok);
+    QCOMPARE(large.dose, QStringLiteral("250毫升"));
+    QCOMPARE(large.title, QStringLiteral("喝水"));
+}
+
+void TestAg1Assistant::confirmationReflectsFinalRule()
+{
+    // review 建议：确认文案由最终写入的规则生成，说的和存的一致。
+    const QString today = QStringLiteral("2026-12-16");
+    const PlanIntent::Result r = PlanIntent::parse(
+        QStringLiteral("每周三下午两点提醒我吃一片药"), today);
+    QVERIFY(r.ok);
+    QCOMPARE(r.weekday, 3);
+    QVERIFY2(r.whenText.contains(QStringLiteral("每周三")), qPrintable(r.whenText));
+    QVERIFY(r.whenText.contains(QStringLiteral("14点")));
+    QVERIFY(r.confirmText.contains(r.whenText));
+    QVERIFY(r.confirmText.contains(r.dose));
 }
 
 QTEST_MAIN(TestAg1Assistant)

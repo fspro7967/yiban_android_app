@@ -4,6 +4,7 @@
 #include "facade_errors.h"
 #include "msgsender.h"
 #include "plan_intent.h"
+#include "care_phrase_pack.h"
 
 #include <QCoreApplication>
 #include <QQmlEngine>
@@ -180,8 +181,22 @@ void AssistantVM::ask(const QString &text)
         emit commandRejected(QStringLiteral("ai_busy"), facadeErrorText(QStringLiteral("ai_busy")));
         return;
     }
+    const QString question = text.trimmed();
+
+    // W2-1 危机话拦截（review 点名"胸口疼"直接发给大模型、App 没动作）：
+    // 本地规则在发送之前先判，命中就不发第三方模型（ADR-0001），
+    // 记住这轮问答后发 crisisDetected，由 Main.qml 进呼救/通知家人流程。
+    if (CarePhrase::isCrisis(question)) {
+        const CarePhrase::Phrase phrase = CarePhrase::forInput(
+            question, AppCore::instance()->elderName());
+        remember(QStringLiteral("elder"), question);
+        remember(QStringLiteral("agent"), phrase.text);
+        emit crisisDetected(question, phrase.text);
+        return;
+    }
+
     // 先置忙再发：出错的回调可能在 sendMessage 返回之前就到，它会把忙标志清回去。
-    m_question = text.trimmed();
+    m_question = question;
     refreshSystemPrompt(); // 把最近几轮记忆带进本轮 prompt
     setBusy(true);
     m_sender->sendMessage(m_question);

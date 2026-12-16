@@ -248,8 +248,13 @@ Rectangle {
         }
 
         // 二次确认卡片：本地解析出的提案必须先给人看，点确认才写库。
+        // review：原来没绑 height，Column 子项撑不开 Rectangle（高度=0），
+        // 点"发出去"后界面没反应、提醒建不出来。这里按内容隐式高度绑定。
         Rectangle {
+            id: pendingCard
             width: parent.width
+            height: card.pendingPlan.ok === true
+                    ? pendingColumn.implicitHeight + card.theme.gap * 2 : 0
             visible: card.pendingPlan.ok === true
             radius: card.theme.radiusSmall
             color: card.theme.surface
@@ -257,6 +262,7 @@ Rectangle {
             border.color: card.theme.primary
 
             Column {
+                id: pendingColumn
                 width: parent.width - card.theme.gap * 2
                 x: card.theme.gap
                 y: card.theme.gap

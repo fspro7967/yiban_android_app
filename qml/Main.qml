@@ -359,6 +359,13 @@ ApplicationWindow {
 
         function onToast(text) { toast.show(text) }
         function onCommandRejected(code, message) { toast.show(message) }
+
+        // W2-1：危机话在 AssistantVM 里本地拦下，不发大模型。这里直接念安抚话术并进呼救流程
+        //（startSos 有 5 秒倒计时、可取消），不再只是提示词里"说要通知家人"却什么都不做。
+        function onCrisisDetected(text, reply) {
+            DeviceVM.speak(reply, "sos")
+            window.startSos()
+        }
     }
 
     Connections {

@@ -10,6 +10,8 @@ namespace {
 // 中文数字只覆盖钟点 / 分钟 / 剂量会用到的范围。
 int cnDigit(const QChar &ch)
 {
+    if (ch == QChar(QStringLiteral("两").at(0)))   // "两点""两片"口语里等于二
+        return 2;
     const QString digits = QStringLiteral("零一二三四五六七八九");
     const int i = digits.indexOf(ch);
     return i < 0 ? -1 : i;
@@ -48,7 +50,8 @@ QString normalize(const QString &text)
 {
     QString out;
     for (const QChar &ch : text) {
-        if (ch.isLetter() || ch.isDigit() || ch == QLatin1Char(':'))
+        // 小数点必须保留：否则 "1.5 片" 会被拼成 "15 片"（review 点名的剂量 bug）。
+        if (ch.isLetter() || ch.isDigit() || ch == QLatin1Char(':') || ch == QLatin1Char('.'))
             out.append(ch);
     }
     return out;
@@ -58,11 +61,43 @@ struct TimeHit {
     bool found = false;
     int hour = -1;
     int minute = 0;
-    int offsetDays = 0;
+    int offsetDays = 0;  // once 相对今天：今天 0 / 明天 1 / 后天 2
+    int weekday = 0;     // weekly：1=周一 … 7=周日；0 表示没写，交给调用方兜底
+    int monthDay = 0;    // monthly：1..31；0 表示没写，交给调用方兜底
     QString ruleKind = QStringLiteral("daily");
     QString whenText;
-    QString matchedText; // 原句里的时间片段，便于从 title 中剔除
+    QString matchedText;     // 原句里的时间片段（如"八点"），便于从 title 中剔除
+    QString matchedDayText;  // 原句里的星期/号数片段（如"三"/"15号"），同样要剔除
 };
+
+// "每周三 / 礼拜五 / 周天" → 1..7（与 QDate::dayOfWeek 一致）。
+// 返回 0 表示没写星期几。
+int weekdayFrom(const QString &s)
+{
+    static const QRegularExpression re(
+        QStringLiteral("(?:每周|每星期|每礼拜|周|星期|礼拜)([一二三四五六日天1-7])"));
+    const QRegularExpressionMatch m = re.match(s);
+    if (!m.hasMatch())
+        return 0;
+    const QString token = m.captured(1);
+    if (token == QStringLiteral("天") || token == QStringLiteral("日") || token == QStringLiteral("7"))
+        return 7;
+    const int n = numberValue(token);
+    return n >= 1 && n <= 7 ? n : 0;
+}
+
+// "每月 15 号 / 十五号 / 每月 1 日" → 1..31。返回 0 表示没写。
+int monthDayFrom(const QString &s)
+{
+    if (!s.contains(QStringLiteral("每月")))
+        return 0;
+    static const QRegularExpression re(QStringLiteral("([0-9]{1,2}|[零一二两三四五六七八九十]{1,3})[号日]"));
+    const QRegularExpressionMatch m = re.match(s);
+    if (!m.hasMatch())
+        return 0;
+    const int n = numberValue(m.captured(1));
+    return n >= 1 && n <= 31 ? n : 0;
+}
 
 TimeHit parseTime(const QString &s)
 {
@@ -74,6 +109,31 @@ TimeHit parseTime(const QString &s)
     else if (s.contains(QStringLiteral("每周"))) { out.ruleKind = QStringLiteral("weekly"); }
     else if (s.contains(QStringLiteral("每月"))) { out.ruleKind = QStringLiteral("monthly"); }
     else { out.ruleKind = QStringLiteral("daily"); }
+
+    // review 点名：每周一 / 每月 15 号被当成"今天的星期和日期"。
+    // 这里把句子里真正写的星期几 / 几号解析出来，没写的留 0 由 toMap 兜底。
+    out.weekday = weekdayFrom(s);
+    out.monthDay = monthDayFrom(s);
+    // 记下句子里写星期/号数的那一小段，parse() 里直接从 title 剔除，不靠位置猜。
+    if (out.weekday > 0) {
+        static const QRegularExpression tokenRe(
+            QStringLiteral("(?:每周|每星期|每礼拜|周|星期|礼拜)[一二三四五六日天1-7]"));
+        const QRegularExpressionMatch m = tokenRe.match(s);
+        if (m.hasMatch()) {
+            QString token = m.captured(0);
+            // "每周三" 里的前缀由 dayWords 处理了，这里只留星期字本身。
+            static const QRegularExpression prefixRe(QStringLiteral("^(?:每周|每星期|每礼拜|周|星期|礼拜)"));
+            token.remove(prefixRe);
+            out.matchedDayText = token;
+        }
+    }
+    if (out.monthDay > 0) {
+        static const QRegularExpression tokenRe(
+            QStringLiteral("(?:[0-9]{1,2}|[零一二两三四五六七八九十]{1,3})[号日]"));
+        const QRegularExpressionMatch m = tokenRe.match(s);
+        if (m.hasMatch())
+            out.matchedDayText = m.captured(0);
+    }
 
     // 早中下晚：没写就按钟点本身判断。
     int period = -1; // 0 早 1 中 2 下 3 晚
@@ -88,7 +148,7 @@ TimeHit parseTime(const QString &s)
     if (period < 0) for (const QString &word : evening) if (s.contains(word)) { period = 3; periodPos = s.indexOf(word); break; }
 
     static const QRegularExpression colonRe(QStringLiteral("([0-9]{1,2}):([0-9]{2})"));
-    static const QRegularExpression hourRe(QStringLiteral("([0-9]{1,2}|[零一二三四五六七八九十]{1,3})(?:点|时)(半|([0-9]{1,2}|[零一二三四五六七八九十]{1,3})分?)?"));
+    static const QRegularExpression hourRe(QStringLiteral("([0-9]{1,2}|[零一二两三四五六七八九十]{1,3})(?:点|时)(半|([0-9]{1,2}|[零一二两三四五六七八九十]{1,3})分?)?"));
     QRegularExpressionMatch match = colonRe.match(s);
     if (match.hasMatch()) {
         out.hour = match.captured(1).toInt();
@@ -104,7 +164,7 @@ TimeHit parseTime(const QString &s)
             out.matchedText = match.captured(0);
         } else if (periodPos >= 0) {
             // "早上八" 这类不带"点"的简写。
-            static const QRegularExpression bareRe(QStringLiteral("^([0-9]{1,2}|[零一二三四五六七八九十]{1,3})"));
+            static const QRegularExpression bareRe(QStringLiteral("^([0-9]{1,2}|[零一二两三四五六七八九十]{1,3})"));
             const QRegularExpressionMatch bare = bareRe.match(s.mid(periodPos + 2));
             if (bare.hasMatch()) {
                 out.hour = numberValue(bare.captured(1));
@@ -123,6 +183,14 @@ TimeHit parseTime(const QString &s)
                                  QStringLiteral("今天"), QStringLiteral("每周"), QStringLiteral("每月") };
     QString dayText = out.ruleKind == QStringLiteral("daily") ? QStringLiteral("每天") : QString();
     for (const QString &word : dayWords) if (s.contains(word)) { dayText = word; break; }
+    // 每周 / 每月要把具体星期几、几号写进文案，老人 confirmation 时才看得出差别。
+    static const QStringList weekNames { QString(), QStringLiteral("一"), QStringLiteral("二"),
+        QStringLiteral("三"), QStringLiteral("四"), QStringLiteral("五"), QStringLiteral("六"),
+        QStringLiteral("日") };
+    if (out.ruleKind == QStringLiteral("weekly") && out.weekday > 0)
+        dayText = QStringLiteral("每周") + weekNames.at(out.weekday);
+    if (out.ruleKind == QStringLiteral("monthly") && out.monthDay > 0)
+        dayText = QStringLiteral("每月%1号").arg(out.monthDay);
     const QString periodText = period == 0 ? QStringLiteral("早上")
                              : period == 1 ? QStringLiteral("中午")
                              : period == 2 ? QStringLiteral("下午")
@@ -185,6 +253,10 @@ Result parse(const QString &text, const QString &today)
                                  QStringLiteral("夜里"), QStringLiteral("晚点") };
     for (const QString &word : dayWords)
         body.remove(word);
+    // "每周一" / "每月15号" 只去掉了"每周/每月"，剩下的"一""15号"会脏进 title。
+    // 用 parseTime 记录的原始片段精确剔除。
+    if (!time.matchedDayText.isEmpty())
+        body.remove(time.matchedDayText);
     if (!time.matchedText.isEmpty())
         body.remove(time.matchedText);
     body.remove(QStringLiteral("的"));
@@ -192,8 +264,10 @@ Result parse(const QString &text, const QString &today)
     if (body.isEmpty())
         return out;
 
-    // 剂量："1片 / 两粒 / 半杯"；从 title 里摘出来。
-    static const QRegularExpression doseRe(QStringLiteral("([0-9]{1,2}|[零一二三四五六七八九十]{1,3}半?)(片|粒|颗|杯|次|毫升|ml)"));
+    // 剂量："1片 / 两粒 / 半杯 / 1.5片 / 250毫升"；从 title 里摘出来。
+    // review 点名两个坑：normalize 曾吃掉小数点 → "1.5" 变 "15"；
+    // [0-9]{1,2} 只取两位 → "250毫升" 变 "50毫升"。这里同时支持小数和任意位数。
+    static const QRegularExpression doseRe(QStringLiteral("([0-9]+(?:\\.[0-9]+)?|[零一二两三四五六七八九十]{1,3}半?)(片|粒|颗|杯|次|毫升|ml)"));
     QRegularExpressionMatch doseMatch = doseRe.match(body);
     if (doseMatch.hasMatch()) {
         out.dose = doseMatch.captured(1) + doseMatch.captured(2);
@@ -208,9 +282,14 @@ Result parse(const QString &text, const QString &today)
     out.title = body;
     out.time = hhmm(time.hour, time.minute);
     out.ruleKind = time.ruleKind;
+    out.offsetDays = time.offsetDays;
+    out.weekday = time.weekday;
+    out.monthDay = time.monthDay;
+    // review 建议：确认文案由最终写入的规则生成，保证"说的"和"存的"一致。
+    // whenText 现在带上了星期几 / 几号 / 相对天数，和 toMap 里的 rule 取自同一份解析结果。
     out.whenText = time.whenText;
     out.confirmText = QStringLiteral("你是说%1提醒你%2%3，对吗？")
-                          .arg(time.whenText, out.title, out.dose.isEmpty() ? QString() : QStringLiteral("，%1").arg(out.dose));
+                          .arg(out.whenText, out.title, out.dose.isEmpty() ? QString() : QStringLiteral("，%1").arg(out.dose));
     Q_UNUSED(today)
     return out;
 }
@@ -228,18 +307,28 @@ QVariantMap toMap(const Result &result, const QString &today)
         { QStringLiteral("confirmText"), result.confirmText },
     };
 
+    // review 点名："明天早上八点"落成今天、"每周一"落成今天星期、"每月15号"落成今天日期。
+    // 统一以传入的 today 为基准（测试可复现），并优先用句子里真正解析出的值。
+    const QDate baseDate = today.isEmpty()
+        ? QDate::currentDate()
+        : QDate::fromString(today, QStringLiteral("yyyy-MM-dd"));
+    const QDate effective = baseDate.isValid() ? baseDate : QDate::currentDate();
+
     QVariantMap rule;
     if (result.ruleKind == QStringLiteral("once")) {
-        const QString date = today.isEmpty() ? QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")) : today;
+        const QString date = effective.addDays(result.offsetDays)
+                                 .toString(QStringLiteral("yyyy-MM-dd"));
         rule.insert(QStringLiteral("kind"), QStringLiteral("once"));
         rule.insert(QStringLiteral("at"), date + QStringLiteral("T") + result.time + QStringLiteral(":00"));
     } else if (result.ruleKind == QStringLiteral("weekly")) {
         rule.insert(QStringLiteral("kind"), QStringLiteral("weekly"));
-        rule.insert(QStringLiteral("weekdays"), QVariantList { QDate::currentDate().dayOfWeek() });
+        const int weekday = result.weekday > 0 ? result.weekday : effective.dayOfWeek();
+        rule.insert(QStringLiteral("weekdays"), QVariantList { weekday });
         rule.insert(QStringLiteral("times"), QVariantList { result.time });
     } else if (result.ruleKind == QStringLiteral("monthly")) {
         rule.insert(QStringLiteral("kind"), QStringLiteral("monthly"));
-        rule.insert(QStringLiteral("day"), QDate::currentDate().day());
+        const int day = result.monthDay > 0 ? result.monthDay : effective.day();
+        rule.insert(QStringLiteral("day"), day);
         rule.insert(QStringLiteral("times"), QVariantList { result.time });
     } else {
         rule.insert(QStringLiteral("kind"), QStringLiteral("daily"));

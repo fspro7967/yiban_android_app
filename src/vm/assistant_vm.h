@@ -79,6 +79,9 @@ signals:
     void failed(const QString &message);
     void commandRejected(const QString &code, const QString &message);
     void toast(const QString &text);
+    // W2-1：危机话在发模型之前被本地规则拦下。text 是老人原话，reply 是直接念的话术。
+    // 命中这句话不会发给第三方模型（ADR-0001），App 侧据此进入呼救/通知家人流程。
+    void crisisDetected(const QString &text, const QString &reply);
 
 private:
     explicit AssistantVM(QObject *parent = nullptr);

@@ -18,6 +18,9 @@ struct Result {
     QString note;        // 饭后温水送服（可空）
     QString time;        // 08:00
     QString ruleKind;    // daily / once / weekly / monthly
+    int offsetDays = 0;  // once 相对今天：今天 0 / 明天 1 / 后天 2
+    int weekday = 0;     // weekly：1=周一 … 7=周日；0 表示句子没写，由调用方兜底
+    int monthDay = 0;    // monthly：1..31；0 表示句子没写，由调用方兜底
     QString whenText;    // 明天早上八点（给人看的）
     QString confirmText; // 你是说……对吗？
 };
