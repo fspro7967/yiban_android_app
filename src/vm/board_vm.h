@@ -5,7 +5,13 @@
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
+#ifdef YIBAN_WIFI_BOARD
+class WifiLink;
+using BoardTransport = WifiLink;
+#else
 class BleLink;
+using BoardTransport = BleLink;
+#endif
 class DeviceLink;
 class QJSEngine;
 class QQmlEngine;
@@ -26,6 +32,7 @@ class BoardVM : public QObject
     QML_ELEMENT
     QML_SINGLETON
 
+    Q_PROPERTY(bool wifiMode READ wifiMode CONSTANT)
     Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged)
     // 本次扫描到的外设板，每项 {id, name, rssi}；rssi 单位 dBm，0 表示没量到。
     // 只列广播里带串口透传服务的 BLE 设备，按信号强弱排。
@@ -57,6 +64,7 @@ public:
     static BoardVM *instance();
     static BoardVM *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 
+    bool wifiMode() const;
     bool scanning() const;
     QVariantList devices() const;
     QString linkState() const;
@@ -88,7 +96,7 @@ public:
     // 板子不在线时丢弃（不排队），重连后由 pushCurrentReminders() 只发当前状态。
     Q_INVOKABLE void sendReminder(qint64 occurrenceId, const QString &title,
                                   const QString &state, qint64 dueTs);
-    // 把今天所有还没完成的提醒当前状态推一遍（重连时调用，不补发历史）。
+    // 推送当前按键对应的单条提醒（重连时调用，不补发历史）。
     void pushCurrentReminders();
 
 signals:
@@ -108,7 +116,8 @@ signals:
 private:
     explicit BoardVM(QObject *parent = nullptr);
 
-    BleLink *m_link = nullptr;
+    BoardTransport *m_link = nullptr;
+    qint64 m_activeId = 0;
     bool m_wasReady = false;
     QString m_readyName;
     QString m_lastMessage;

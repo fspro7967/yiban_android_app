@@ -50,7 +50,7 @@ Rectangle {
             AppText {
                 theme: card.theme
                 role: "body"
-                text: "蓝牙连接"
+                text: BoardVM.wifiMode ? "Wi-Fi 热点" : "蓝牙连接"
             }
 
             AppText {
@@ -74,7 +74,7 @@ Rectangle {
             theme: card.theme
             role: "label"
             color: card.theme.inkSoft
-            text: "外设板带人体雷达、灯板和确认键。提醒的声音仍然从手机或音箱出。"
+            text: BoardVM.wifiMode ? "打开本机 2.4 GHz 热点，保持应用在前台。S3 通电后自动连接，无需蓝牙扫描。" : "外设板带人体雷达、灯板和确认键。提醒的声音仍然从手机或音箱出。"
             wrapMode: Text.WordWrap
         }
 
@@ -86,7 +86,7 @@ Rectangle {
             height: card.theme.touch
             visible: card.choosing
             theme: card.theme
-            text: BoardVM.scanning ? "停止扫描" : "扫描附近的外设板"
+            text: BoardVM.wifiMode ? "开启 Wi-Fi 监听" : BoardVM.scanning ? "停止扫描" : "扫描附近的外设板"
             kind: BoardVM.scanning ? "secondary" : "primary"
             onClicked: BoardVM.scanning ? BoardVM.stopScan() : BoardVM.startScan()
         }
@@ -138,7 +138,7 @@ Rectangle {
             visible: BoardVM.ready
             theme: card.theme
             role: "label"
-            text: "已发出 " + BoardVM.sentCount + " 条（含每 5 秒一次的心跳），收到 " + BoardVM.receivedCount + " 条"
+            text: BoardVM.wifiMode ? "显示轮询 " + BoardVM.sentCount + " 次，收到上报 " + BoardVM.receivedCount + " 条" : "已发出 " + BoardVM.sentCount + " 条（含每 5 秒一次的心跳），收到 " + BoardVM.receivedCount + " 条"
             wrapMode: Text.WordWrap
         }
 
@@ -169,14 +169,14 @@ Rectangle {
             height: card.theme.touch
             visible: !card.choosing
             theme: card.theme
-            text: BoardVM.bound ? "解除绑定" : "取消连接"
+            text: BoardVM.wifiMode ? "关闭 Wi-Fi 监听" : BoardVM.bound ? "解除绑定" : "取消连接"
             kind: "secondary"
             onClicked: BoardVM.forget()
         }
 
         AppText {
             width: parent.width
-            visible: BoardVM.bound
+            visible: !BoardVM.wifiMode && BoardVM.bound
             theme: card.theme
             role: "label"
             color: card.theme.inkSoft

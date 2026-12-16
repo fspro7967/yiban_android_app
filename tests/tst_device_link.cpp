@@ -3,6 +3,7 @@
 #include <QtTest>
 
 #include "device_link.h"
+#include "../src/vm/board_reminder.h"
 
 #include <QJsonDocument>
 #include <QSignalSpy>
@@ -29,6 +30,7 @@ class TestDeviceLink : public QObject
     Q_OBJECT
 
 private slots:
+    void selectsOneActiveReminder();
     void encodeIsOneLine();
     void wholeLine();
     void splitAcrossPackets();
@@ -217,6 +219,26 @@ void TestDeviceLink::ackAndAlarmPayloadFields()
     QCOMPARE(ack.value(QStringLiteral("action")).toString(), QStringLiteral("confirm"));
     QCOMPARE(spy.at(1).at(0).toString(), QStringLiteral("home/alarm"));
     QCOMPARE(spy.at(1).at(1).toJsonObject().value(QStringLiteral("level")).toInt(), 3);
+}
+
+void TestDeviceLink::selectsOneActiveReminder()
+{
+    QVariantMap a{{"occurrenceId", 12000000881LL}, {"state", "pending"}};
+    QVariantMap b{{"occurrenceId", 2}, {"state", "snoozed"}};
+    QCOMPARE(BoardReminder::select({a}, 0).id, 0);
+    a["state"] = "notified";
+    QCOMPARE(BoardReminder::select({b, a}, 0).id, 12000000881LL);
+    a["escalationLevel"] = 2;
+    QCOMPARE(BoardReminder::select({a}, 0).state, "escalated");
+    a["paused"] = true;
+    QCOMPARE(BoardReminder::select({a}, 12000000881LL).state, "cleared");
+    a["paused"] = false;
+    a["state"] = "confirmed";
+    QCOMPARE(BoardReminder::select({a}, 12000000881LL).state, "confirmed");
+    QCOMPARE(BoardReminder::select({a}, 0).id, 0);
+    a["state"] = "missed";
+    QCOMPARE(BoardReminder::select({a}, 12000000881LL).state, "missed");
+    QCOMPARE(BoardReminder::select({a,b}, 12000000881LL).id, 2);
 }
 
 QTEST_GUILESS_MAIN(TestDeviceLink)

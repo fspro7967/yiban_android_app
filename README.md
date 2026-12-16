@@ -282,10 +282,10 @@ qml 页面 ──调用──▶ ReminderVM / PlanVM / RecordVM / SyncVM / Devic
   （`src/comm/app_settings.cpp`），重启后保持；字号档位仍只在内存里，属 QML 侧状态。
   管理后台改的紧急联系人仍只改内存，等后端 profile 接口。
 - 语音依赖设备 TTS 引擎；`AndroidManifest.xml` 已加 Android 11+ 的 `TTS_SERVICE` 查询声明。
-- 外设板（雷达 + 灯板 + 确认键，不负责音频）目前只接通了 BLE 链路：扫描、绑定、自动重连、
-  一行一条 JSON 的收发和主机心跳。**业务还没接**：提醒状态没有推给灯板，按键确认和雷达事件
-  收到了也只是显示在管理后台，不会改提醒状态（`TerminalBridge` 待写）。App 退到后台或息屏时
-  Qt 会暂停事件循环，心跳停发，要常驻得等前台服务。蓝牙权限由 Qt Bluetooth 模块在打包时自动写进 Manifest。
+- 外设板优先使用热点 Wi-Fi。在硬件仓库运行 `python tools/pair_wifi.py --app ../yiban-stage2-hardware`，用 `s3-wifi-phone` 固件。手机工程重新配置 CMake，确认 `Board transport: Wi-Fi HTTP`。使用 Qt HttpServer 监听 8080，在手机上开热点并保持应用前台，管理后台的外设板卡片会显示连接与雷达状态。仅在可信测试网络使用，密钥及固件不应公开。
+  蓝牙备用版用 `-DYIBAN_WIFI_BOARD=OFF` 和硬件 `s3-phone` 固件，在管理后台扫描 `YB-xxxx`。未生成 wifi_pair.h 时也会使用蓝牙。
+  手机发送当前提醒，板端短按确认、长按稍后提醒。按键回执需匹配设备名与当前提醒编号。
+  已确认和已错过状态仅在当前提醒结束时下发，重连不补发历史。蓝牙实机收发及息屏保活仍需实测。
 - 大模型问答（`AssistantVM`）只能在管理后台试发，还没有接语音输入和朗读。
 - 唤醒词（“小伴小伴”）在 main 上**还不能用**：KWS 引擎和麦克风采集已合入（PR #17），但引擎工厂仍返回 `NullEngine`。
   开麦接线和设置页开关“叫一声就应”在 PR #18，真机上已能喊醒，还有几条必改项没做完（[审计报告](https://github.com/fspro7967/yiban_android_app/blob/cbc2de0952c99331abab415f780f5884c672ea37/docs/%E5%AE%A1%E8%AE%A1_PR18_%E5%94%A4%E9%86%92%E8%AF%8D%E6%8E%A5%E7%BA%BF.md)）。喊“救命”呼救暂时拿掉了，

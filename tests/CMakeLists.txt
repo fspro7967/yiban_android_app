@@ -178,3 +178,11 @@ target_link_libraries(tst_kws PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME kws_logic COMMAND tst_kws)
 set_tests_properties(kws_logic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+if(YIBAN_WIFI_BOARD AND TARGET Qt6::HttpServer)
+    qt_add_executable(tst_wifi tst_wifi.cpp
+        ../src/comm/device_link.cpp ../src/comm/wifi_link.cpp)
+    target_include_directories(tst_wifi PRIVATE ../src/comm)
+    target_link_libraries(tst_wifi PRIVATE Qt6::Core Qt6::Network Qt6::HttpServer Qt6::Test)
+    add_test(NAME wifi_board COMMAND tst_wifi)
+endif()

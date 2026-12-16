@@ -1,0 +1,46 @@
+#pragma once
+#include "device_link.h"
+#include <QHttpServer>
+#include <QTimer>
+#include <QTcpServer>
+#include <QVariantList>
+
+// The phone hosts the hotspot. Only an authenticated display poll brings
+// the board online. No personal reminder title is sent over HTTP.
+class WifiLink : public DeviceLink {
+    Q_OBJECT
+public:
+    explicit WifiLink(QObject *parent = nullptr);
+    void resume();
+    void forget();
+    bool isUp() const override { return online; }
+    bool send(const QString &topic, const QJsonObject &payload) override;
+    QString state() const { return online ? "ready" : "idle"; }
+    QString deviceName() const { return "S3"; }
+    QString detail() const { return info; }
+    QString problem() const { return info; }
+    int sentCount() const { return sent; }
+    int receivedCount() const { return receivedCountValue; }
+    bool bound() const { return listener.isListening(); }
+    bool scanning() const { return false; }
+    QVariantList devices() const { return {}; }
+    void startScan() { resume(); }
+    void stopScan() {}
+    void connectDevice(const QString &) {}
+signals:
+    void stateChanged();
+    void countersChanged();
+    void detailChanged();
+private:
+    QHttpServer server;
+    QTcpServer listener;
+    QTimer timeout, expiry, radarTimeout;
+    bool online = false;
+    bool attached = false;
+    int sent = 0, receivedCountValue = 0;
+    QString info;
+    QJsonObject display;
+    void resetDisplay();
+    void disconnectBoard();
+    bool authorized(const QHttpServerRequest &req) const;
+};
