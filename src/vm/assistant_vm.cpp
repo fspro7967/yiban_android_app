@@ -3,6 +3,7 @@
 #include "app_core.h"
 #include "facade_errors.h"
 #include "msgsender.h"
+#include "plan_intent.h"
 
 #include <QCoreApplication>
 #include <QQmlEngine>
@@ -42,6 +43,8 @@ AssistantVM::AssistantVM(QObject *parent)
     connect(m_sender, &MsgSender::responseReceived, this, [this](const QString &reply) {
         const QString question = m_question;
         m_question.clear();
+        remember(QStringLiteral("elder"), question);
+        remember(QStringLiteral("agent"), reply);
         setBusy(false);
         emit replyReady(question, reply);
     });
@@ -50,6 +53,58 @@ AssistantVM::AssistantVM(QObject *parent)
         setBusy(false);
         emit failed(error);
     });
+    connect(AppCore::instance(), &AppCore::profileChanged,
+            this, &AssistantVM::refreshSystemPrompt);
+    refreshSystemPrompt();
+}
+
+void AssistantVM::refreshSystemPrompt()
+{
+    AppCore *core = AppCore::instance();
+    QString profile = QStringLiteral("姓名：%1；家人联系人：%2 %3；饮水目标：每天 %4 杯。")
+                          .arg(core->elderName().isEmpty() ? QStringLiteral("（未填写）") : core->elderName(),
+                               core->caregiverName(), core->caregiverPhone(),
+                               QString::number(core->waterGoal()));
+    if (!m_memory.isEmpty()) {
+        QStringList recent;
+        for (const QVariant &entry : std::as_const(m_memory)) {
+            const QVariantMap item = entry.toMap();
+            recent << QStringLiteral("%1：%2")
+                      .arg(item.value(QStringLiteral("role")).toString() == QStringLiteral("agent")
+                               ? QStringLiteral("颐伴") : QStringLiteral("长辈"),
+                           item.value(QStringLiteral("text")).toString());
+        }
+        profile += QStringLiteral("\n最近对话（只用于理解上下文）：\n") + recent.join(QStringLiteral("\n"));
+    }
+    m_sender->setProfileContext(profile);
+}
+
+void AssistantVM::remember(const QString &role, const QString &text)
+{
+    if (text.trimmed().isEmpty())
+        return;
+    m_memory.append(QVariantMap {
+        { QStringLiteral("role"), role },
+        { QStringLiteral("text"), text.left(500) },
+    });
+    // 只保留最近 4 轮（8 条），避免 prompt 越滚越长。
+    while (m_memory.size() > 8)
+        m_memory.removeFirst();
+    emit memoryChanged();
+}
+
+QVariantMap AssistantVM::parsePlanIntent(const QString &text) const
+{
+    return PlanIntent::toMap(PlanIntent::parse(text));
+}
+
+void AssistantVM::clearMemory()
+{
+    if (m_memory.isEmpty())
+        return;
+    m_memory.clear();
+    refreshSystemPrompt();
+    emit memoryChanged();
 }
 
 int AssistantVM::provider() const
@@ -127,6 +182,7 @@ void AssistantVM::ask(const QString &text)
     }
     // 先置忙再发：出错的回调可能在 sendMessage 返回之前就到，它会把忙标志清回去。
     m_question = text.trimmed();
+    refreshSystemPrompt(); // 把最近几轮记忆带进本轮 prompt
     setBusy(true);
     m_sender->sendMessage(m_question);
 }

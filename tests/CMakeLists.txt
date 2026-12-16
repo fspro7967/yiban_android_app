@@ -193,3 +193,27 @@ target_link_libraries(tst_ag2_voice PRIVATE Qt6::Core Qt6::Qml Qt6::Test)
 
 add_test(NAME ag2_voice COMMAND tst_ag2_voice)
 set_tests_properties(ag2_voice PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# AG1（W1/W2/W3 review 2026-12-16）：文字建计划意图+槽位、关怀话术包、
+# 人设 prompt。全是纯逻辑，桌面 / Android 都能跑。
+qt_add_executable(tst_ag1_assistant
+    tst_ag1_assistant.cpp
+    ${CMAKE_SOURCE_DIR}/src/comm/plan_intent.cpp
+    ${CMAKE_SOURCE_DIR}/src/comm/plan_intent.h
+    ${CMAKE_SOURCE_DIR}/src/voice/care_phrase_pack.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/care_phrase_pack.h
+    ${CMAKE_SOURCE_DIR}/src/msgsender.cpp
+    ${CMAKE_SOURCE_DIR}/include/msgsender.h
+)
+target_include_directories(tst_ag1_assistant PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/src/comm
+    ${CMAKE_SOURCE_DIR}/src/voice
+    ${CMAKE_SOURCE_DIR}/include
+)
+target_link_libraries(tst_ag1_assistant PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+target_compile_definitions(tst_ag1_assistant PRIVATE
+    AG1_CASES_PATH="${CMAKE_SOURCE_DIR}/tests/eval/ag1/cases.json")
+
+add_test(NAME ag1_assistant COMMAND tst_ag1_assistant)
+set_tests_properties(ag1_assistant PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

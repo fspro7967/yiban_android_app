@@ -202,8 +202,12 @@ DeviceVM::DeviceVM(QObject *parent)
     connect(VoiceVM::instance(), &VoiceVM::dialogsChanged, this, [] {
         AppCore::instance()->setCompanionDialogs(VoiceVM::instance()->dialogs());
     });
-    connect(AppCore::instance(), &AppCore::companionUploaded, this, [](const QString &) {
-        VoiceVM::instance()->clearDialogs();
+    // 上传成功后不清 VoiceVM.dialogs：云端是快照语义，本地保留最近 200 条
+    // 才能在下次上传时带上完整历史（review 2026-12-16：原来清空会互相覆盖）。
+    connect(AppCore::instance(), &AppCore::companionUploaded, this, [](const QString &storedAt) {
+        AppCore::instance()->logOperation(
+            QStringLiteral("陪伴记录"),
+            QStringLiteral("已归档到云端（%1），本地保留最近对话").arg(storedAt));
     });
     AppCore::instance()->setCompanionDialogs(VoiceVM::instance()->dialogs());
 

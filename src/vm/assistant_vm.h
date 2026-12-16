@@ -2,6 +2,8 @@
 
 #include <QObject>
 #include <QString>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
 class MsgSender;
@@ -35,6 +37,8 @@ class AssistantVM : public QObject
     Q_PROPERTY(bool configured READ configured NOTIFY configuredChanged)
     // 有一句话发出去了还没回来。
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    // W3 多轮记忆：最近 4 轮 [{role,text}]，只留在内存里，重启不丢档案但丢闲聊。
+    Q_PROPERTY(QVariantList memory READ memory NOTIFY memoryChanged)
 
 public:
     // C++ 侧与 QML 用的是同一个对象。
@@ -50,6 +54,7 @@ public:
     QString ollamaModel() const;
     bool configured() const;
     bool busy() const { return m_busy; }
+    QVariantList memory() const { return m_memory; }
 
     // 保存并持久化；缺项或地址不是 http(s) 时返回 false 并发 commandRejected(bad_ai_config)。
     Q_INVOKABLE bool saveApiConfig(const QString &baseUrl, const QString &apiKey,
@@ -58,11 +63,18 @@ public:
     // 异步。成功走 replyReady，失败走 failed；上一句没回完时再问会被拒绝（ai_busy）。
     Q_INVOKABLE void ask(const QString &text);
 
+    // W1 文字建计划：本地解析成"意图+槽位"，只返回提案，不写库。
+    // QML 显示 confirmText，老人点"确认创建"后才调 PlanVM.createPlan()。
+    Q_INVOKABLE QVariantMap parsePlanIntent(const QString &text) const;
+    // 清空最近几轮记忆（不碰陪伴记录 / 档案）。
+    Q_INVOKABLE void clearMemory();
+
 signals:
     void providerChanged();
     void configChanged();
     void configuredChanged();
     void busyChanged();
+    void memoryChanged();
     void replyReady(const QString &question, const QString &reply);
     void failed(const QString &message);
     void commandRejected(const QString &code, const QString &message);
@@ -71,8 +83,11 @@ signals:
 private:
     explicit AssistantVM(QObject *parent = nullptr);
     void setBusy(bool busy);
+    void refreshSystemPrompt();
+    void remember(const QString &role, const QString &text);
 
     MsgSender *m_sender = nullptr;
     bool m_busy = false;
     QString m_question;
+    QVariantList m_memory;
 };

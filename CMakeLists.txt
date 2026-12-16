@@ -155,6 +155,10 @@ set(VM_SOURCES
         src/comm/device_link.cpp
         src/comm/voice_intent.h
         src/comm/voice_intent.cpp
+        src/comm/plan_intent.h
+        src/comm/plan_intent.cpp
+        src/voice/care_phrase_pack.h
+        src/voice/care_phrase_pack.cpp
         src/comm/ble_link.h
         src/comm/ble_link.cpp
 )

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Layouts
 
 // 管理后台的"AI 助手"卡片：选接入方式、填地址和模型、发一句话试试。
 // 配置由 AssistantVM 存到本机，重启后还在。
@@ -14,6 +15,45 @@ Rectangle {
     // 试发的结果只属于当前这套配置：切接入方式或重新保存就清掉。
     property string testText: ""
     property bool testOk: false
+    // W1：文字建计划的"提案"，点确认前绝不写库（R6-6 对话与执行分层）。
+    property var pendingPlan: ({})
+    property string pendingText: ""
+
+    function sendText() {
+        const typed = chatInput.text.trim()
+        if (typed.length === 0)
+            return
+        chatInput.text = ""
+        card.testText = ""
+        const proposal = AssistantVM.parsePlanIntent(typed)
+        if (proposal.ok) {
+            card.pendingPlan = proposal
+            card.pendingText = typed
+            return
+        }
+        AssistantVM.ask(typed)
+    }
+
+    function confirmCreate() {
+        const p = card.pendingPlan
+        if (!p.ok) {
+            card.pendingPlan = ({})
+            return
+        }
+        const ok = PlanVM.createPlan({
+            title: p.title,
+            dose: p.dose,
+            note: p.note,
+            rule: p.rule,
+            windowMin: 30,
+            escalateAfterMin: 15,
+            allowLate: true
+        })
+        if (ok)
+            Notify.info("已创建：" + p.whenText + p.title)
+        card.pendingPlan = ({})
+        card.pendingText = ""
+    }
 
     function save() {
         card.testText = ""
@@ -177,18 +217,102 @@ Rectangle {
             wrapMode: Text.Wrap
         }
 
+        AppText {
+            width: parent.width
+            theme: card.theme
+            role: "body"
+            text: "直接打字说话（建提醒、聊天都行）"
+        }
+
+        Field {
+            id: chatInput
+            objectName: "aiChatInput"
+            width: parent.width
+            theme: card.theme
+            label: "说给颐伴听"
+            placeholder: "例如：明天早上八点提醒我吃降压药"
+            fontSize: card.theme.px(22)
+            maxLength: 200
+            onEditingFinished: {}
+        }
+
         AppButton {
             objectName: "aiTest"
             width: parent.width
             height: card.theme.touch
             theme: card.theme
-            text: AssistantVM.busy ? "正在等回复…" : "发一句话试试"
-            kind: "secondary"
-            enabled: !AssistantVM.busy && AssistantVM.configured
-            onClicked: {
-                card.testText = ""
-                AssistantVM.ask("你好，请用一句话介绍你自己。")
+            text: AssistantVM.busy ? "正在等回复…" : "发出去"
+            kind: "primary"
+            enabled: !AssistantVM.busy
+            onClicked: card.sendText()
+        }
+
+        // 二次确认卡片：本地解析出的提案必须先给人看，点确认才写库。
+        Rectangle {
+            width: parent.width
+            visible: card.pendingPlan.ok === true
+            radius: card.theme.radiusSmall
+            color: card.theme.surface
+            border.width: 3
+            border.color: card.theme.primary
+
+            Column {
+                width: parent.width - card.theme.gap * 2
+                x: card.theme.gap
+                y: card.theme.gap
+                spacing: card.theme.gapSmall
+
+                AppText {
+                    width: parent.width
+                    theme: card.theme
+                    role: "heading"
+                    text: "再确认一下"
+                }
+
+                AppText {
+                    width: parent.width
+                    theme: card.theme
+                    role: "body"
+                    wrapMode: Text.WordWrap
+                    text: card.pendingPlan.confirmText ? card.pendingPlan.confirmText : ""
+                }
+
+                RowLayout {
+                    width: parent.width
+                    spacing: card.theme.gapSmall
+
+                    AppButton {
+                        Layout.fillWidth: true
+                        theme: card.theme
+                        text: "确认创建"
+                        kind: "primary"
+                        onClicked: card.confirmCreate()
+                    }
+
+                    AppButton {
+                        Layout.fillWidth: true
+                        theme: card.theme
+                        text: "再想想"
+                        kind: "secondary"
+                        onClicked: {
+                            card.pendingPlan = ({})
+                            card.pendingText = ""
+                        }
+                    }
+                }
             }
+        }
+
+        AppText {
+            width: parent.width
+            visible: AssistantVM.memory.length > 0
+            theme: card.theme
+            role: "label"
+            color: card.theme.inkSoft
+            wrapMode: Text.WordWrap
+            text: "最近对话：" + AssistantVM.memory.map(function (m) {
+                return (m.role === "agent" ? "颐伴：" : "我：") + m.text
+            }).join("\n")
         }
 
         AppText {

@@ -285,7 +285,7 @@ private slots:
     void missingPlansRouteKeepsQueue();
     void hardDeletedPlanRemovedOnManualSync();
     void emptyFullListDeletesNothing();
-    void companionSnapshotUploadedAndCleared();
+    void companionSnapshotKeepsHistoryAfterUpload();
     void companion413KeepsMostRecent();
 
 private:
@@ -1514,9 +1514,10 @@ void TestSync::emptyFullListDeletesNothing()
     delete vm;
 }
 
-void TestSync::companionSnapshotUploadedAndCleared()
+void TestSync::companionSnapshotKeepsHistoryAfterUpload()
 {
-    // 陪伴记录第七路：PUT /companion/snapshot，成功后清掉 AppCore 里的待传对话。
+    // 陪伴记录第七路：PUT /companion/snapshot 是快照语义，成功后保留本地历史；
+    // 内容没变时不再重复 PUT（review 2026-12-16：原来清空会互相覆盖）。
     AppCore::instance()->resetStorage();
     AppCore::instance()->setProfile(QStringLiteral("张阿姨"),
                                     QStringLiteral("王先生"), QStringLiteral("13800005678"));
@@ -1554,7 +1555,13 @@ void TestSync::companionSnapshotUploadedAndCleared()
     QVERIFY(client->puts.first().first.startsWith(QStringLiteral("/companion/snapshot?device_id=")));
     QCOMPARE(uploaded.size(), 1);
     QCOMPARE(uploaded.first().first().toString(), QStringLiteral("2026-12-11T02:00:00Z"));
-    QVERIFY(AppCore::instance()->companionDialogs().isEmpty());
+    // 关键回归：上传成功不能清空本地快照，否则下次只传新增、云端互相覆盖。
+    QCOMPARE(AppCore::instance()->companionDialogs().size(), 2);
+
+    // 内容没变化时不重复上传（指纹相同直接跳过）。
+    vm->uploadCompanionNow();
+    flushAll();
+    QCOMPARE(client->puts.size(), 1);
     delete vm;
 }
 

@@ -71,6 +71,10 @@ python tools/ag2_eval.py
   `recognizedTextEmittedForAgent`（唤醒词整句原样交给 agent）。`ctest` 9/9 全绿。
 - 待 AG1 知会：接线集中在我方 `DeviceVM`，AG1 若也在自己文件里重复连这两根线，
   会出现一句话问两次；挂设置卡时顺手确认一下。
+- **状态澄清（2026-12-16 review）**：这里的"已接通"只表示信号线接上了，
+  **不等于 W1/W2/W3 功能闸门完成**。 screenshot 指出的误读就在这里：
+  "对话闭环 ✅"容易被当成 AG1 的人设/文字建计划/二次确认都做完了，实际当时只有接线。
+  本次按 review 补齐的部分见 `agent/AG1-W1W2W3-review修复说明.md`。
 
 ## W1/W2/W3 闸门补齐（2026-12-10，按 review 截图逐条）
 

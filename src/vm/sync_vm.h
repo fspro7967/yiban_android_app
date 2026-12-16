@@ -68,6 +68,7 @@ private:
     void uploadPlans();
     // 陪伴记录：新对话 30s 防抖，PUT /companion/snapshot 全量覆盖。
     void scheduleCompanionUpload();
+    QByteArray companionFingerprint() const; // dialogs 内容指纹：无变化不重复上传
     void uploadCompanion();
     void onCompanionReply(int status, const QJsonObject &body);
     void pullState();
@@ -112,6 +113,8 @@ private:
     qint64 m_planRev = 0;                 // 在途请求带上去的 syncRev
     QString m_planOp;                     // create / update / delete
     quint64 m_companionReq = 0;           // PUT /companion/snapshot 在途请求
+    QByteArray m_companionLastFingerprint;   // 上次成功上传的快照指纹
+    QByteArray m_companionPendingFingerprint; // 本次在途请求的快照指纹
     int m_companionBackoffMs = 0;
     quint64 m_stateReq = 0;
     quint64 m_plansReq = 0;
