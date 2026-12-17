@@ -35,7 +35,17 @@ jobs:
             libxcb-shape0 libxcb-xinerama0 libxcb-xkb-dev
 
       - name: Configure (desktop, tests on, BLE skipped)
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DYIBAN_SKIP_BLE=ON
+        run: |
+          set -o pipefail
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DYIBAN_SKIP_BLE=ON 2>&1 | tee cmake-configure.log
+
+      - name: Surface configure errors as annotations
+        if: failure()
+        run: |
+          echo "===== CMake configure log ====="
+          cat cmake-configure.log
+          echo "===== key errors ====="
+          grep -iE "CMake Error|Could NOT find|Could not find|not found|Unknown CMake command|does not match|is not a valid|requires" cmake-configure.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done
 
       - name: Build
         run: cmake --build build -j2
