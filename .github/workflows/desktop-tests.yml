@@ -1,0 +1,46 @@
+name: Desktop Build & Tests
+
+# 在 GitHub 云端复现桌面单测：只依赖 host Qt，不需要 Android SDK/NDK。
+# 触发：push / PR 到任意分支，以及手动触发。
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  desktop-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.11.0 (desktop, with TextToSpeech)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.11.0'
+          host: 'linux'
+          target: 'desktop'
+          arch: 'linux_gcc_64'
+          modules: 'qtspeech'
+          cache: true
+
+      - name: Install system deps (speech-dispatcher, OpenGL, xkbcommon)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libspeechd-dev speech-dispatcher \
+            libgl1-mesa-dev libxkbcommon-x11-dev \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xinerama0 libxcb-xkb-dev
+
+      - name: Configure (desktop, tests on, BLE skipped)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DYIBAN_SKIP_BLE=ON
+
+      - name: Build
+        run: cmake --build build -j2
+
+      - name: Run all tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
