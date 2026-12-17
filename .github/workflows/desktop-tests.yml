@@ -21,7 +21,7 @@ jobs:
           host: 'linux'
           target: 'desktop'
           arch: 'linux_gcc_64'
-          modules: 'qtspeech'
+          modules: 'qtspeech qtmultimedia'
           cache: true
 
       - name: Install system deps (speech-dispatcher, OpenGL, xkbcommon)
