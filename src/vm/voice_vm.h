@@ -49,6 +49,9 @@ public:
     // C++ 侧（DeviceVM 接线）与 QML 用的是同一个对象，写法同 AssistantVM。
     static VoiceVM *instance();
     static VoiceVM *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
+    // 单测用：注入假引擎（审计 PR #18 B-11）。对象不挂到 QCoreApplication，由调用方 delete；
+    // 假引擎没有 parent 时会被挂到本对象下一起释放。
+    static VoiceVM *createForTest(VoiceEngine *engine);
 
     ~VoiceVM() override;
 
@@ -116,6 +119,8 @@ private:
     // 必须是私有的：构造函数公开时，Qt 会绕过 create() 直接 new 一个给 QML，
     // 结果设置页开关和 DeviceVM 的播报/呼救连线不在同一个对象上（喊醒了也没反应）。
     explicit VoiceVM(QObject *parent = nullptr);
+    // 指定引擎（单测注入假引擎）；QML 不会用到这个重载。
+    explicit VoiceVM(VoiceEngine *engine, QObject *parent = nullptr);
 
     void setState(const QString &state);
     void restartIdleTimer();

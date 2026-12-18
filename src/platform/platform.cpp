@@ -18,6 +18,7 @@ VoiceResultListener s_voiceListener;
 // AG2：唤醒后"听一句"的结果单独走这里，不和上面的提醒确认抢回调。
 VoiceResultListener s_assistantVoiceListener;
 bool s_voiceForAssistant = false;
+std::function<void()> s_listenStopListener;
 
 void deliverVoiceResult(const QString &text)
 {
@@ -74,6 +75,16 @@ Java_com_yiban_elder_YibanPlatform_onVoiceResult(JNIEnv *env, jclass, jstring te
         result = QJniObject::fromLocalRef(text).toString();
     QMetaObject::invokeMethod(QCoreApplication::instance(), [result]() {
         deliverVoiceResult(result);
+    }, Qt::QueuedConnection);
+}
+
+// Android 通知栏「关闭」按钮 → C++（审计第二轮 P2-8）。
+extern "C" JNIEXPORT void JNICALL
+Java_com_yiban_elder_YibanPlatform_onListenStopRequested(JNIEnv *, jclass)
+{
+    QMetaObject::invokeMethod(QCoreApplication::instance(), []() {
+        if (s_listenStopListener)
+            s_listenStopListener();
     }, Qt::QueuedConnection);
 }
 #endif
@@ -415,6 +426,11 @@ void setVoiceResultListener(VoiceResultListener listener)
 void setAssistantVoiceResultListener(VoiceResultListener listener)
 {
     s_assistantVoiceListener = std::move(listener);
+}
+
+void setListenStopListener(std::function<void()> listener)
+{
+    s_listenStopListener = std::move(listener);
 }
 
 void startVoiceListeningForAssistant(int timeoutMs)

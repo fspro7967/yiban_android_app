@@ -129,6 +129,8 @@ public final class AudioCapture {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
         final short[] buffer = new short[CHUNK_SAMPLES];
         int zeroReads = 0;
+        int silentChunks = 0;
+        boolean silenceReported = false;
         try {
             while (s.running) {
                 final int read = s.rec.read(buffer, 0, buffer.length);
@@ -146,6 +148,28 @@ public final class AudioCapture {
                     continue;
                 }
                 zeroReads = 0;
+                // 静音检测（审计第二轮）：Android 9+ 后台/灭屏时 AudioRecord 不报错，只会一直给全零。
+                // 连续 25 块（约 2.5 秒）全零才上报一次，避免把正常停顿当成故障。
+                boolean allZero = true;
+                for (int i = 0; i < read; i++) {
+                    if (buffer[i] != 0) {
+                        allZero = false;
+                        break;
+                    }
+                }
+                if (allZero) {
+                    if (++silentChunks >= 25 && !silenceReported) {
+                        silenceReported = true;
+                        Log.w(TAG, "连续收到全零，可能被系统静音");
+                        try {
+                            onMicSilenced();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } else {
+                    silentChunks = 0;
+                    silenceReported = false;
+                }
                 onPcm(buffer, read);
             }
         } catch (Throwable t) {
@@ -199,4 +223,7 @@ public final class AudioCapture {
 
     /** C++ 实现：采集线程意外退出时通知（kws_engine.cpp 的 onCaptureStopped） */
     private static native void onCaptureStopped();
+
+    /** C++ 实现：连续收到全零静音时上报（kws_engine.cpp 的 onMicSilenced） */
+    private static native void onMicSilenced();
 }

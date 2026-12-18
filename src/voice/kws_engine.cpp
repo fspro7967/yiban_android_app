@@ -331,6 +331,15 @@ void KwsEngine::handleCaptureStopped()
     });
 }
 
+void KwsEngine::handleMicSilenced()
+{
+    // 后台/灭屏时 AudioRecord 不报错、只给全零（审计第二轮）：告诉上层，别让通知栏
+    // 一直显示"正在听"却其实什么都没听到。
+    qWarning().noquote() << "kws: 连续收到全零静音，可能被系统限制了后台麦克风";
+    emit errorOccurred(QStringLiteral("mic_silenced"),
+                       QStringLiteral("麦克风被系统静音了，灭屏或切到后台时可能听不到"));
+}
+
 void KwsEngine::listenUtterance()
 {
 #if defined(Q_OS_ANDROID)
@@ -422,6 +431,21 @@ Java_com_yiban_elder_AudioCapture_onCaptureStopped(JNIEnv *, jclass)
         }
         if (engine)
             engine->handleCaptureStopped();
+    }, Qt::QueuedConnection);
+}
+
+// 连续收到全零静音（后台/灭屏被系统静音）：切回主线程上报（审计第二轮）
+extern "C" JNIEXPORT void JNICALL
+Java_com_yiban_elder_AudioCapture_onMicSilenced(JNIEnv *, jclass)
+{
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [] {
+        QPointer<KwsEngine> engine;
+        {
+            QMutexLocker lock(&g_mutex);
+            engine = g_current;
+        }
+        if (engine)
+            engine->handleMicSilenced();
     }, Qt::QueuedConnection);
 }
 #endif

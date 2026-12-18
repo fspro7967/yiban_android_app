@@ -7,7 +7,7 @@
 #   * 事件日志：重复点按同一状态不会重复记账
 # 后端（B1）替换 AppCore 内部实现后，这些用例必须原样通过。
 
-find_package(Qt6 REQUIRED COMPONENTS Core Qml Test Sql)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Test Sql)
 
 qt_add_executable(tst_app_core
     tst_app_core.cpp
@@ -178,3 +178,27 @@ target_link_libraries(tst_kws PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME kws_logic COMMAND tst_kws)
 set_tests_properties(kws_logic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# AG2 · B-11：VoiceVM 的状态机单测（假引擎，不依赖 sherpa / Android / 麦克风）。
+# 锁的是：唤醒应答播完才听一句、关开关/暂停期间不偷听、暂停按来源计数、
+# 整句里含"救命"不算呼救、麦克风打不开进 no_mic。
+qt_add_executable(tst_voice_vm
+    tst_voice_vm.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/voice_vm.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/voice_vm.h
+    ${CMAKE_SOURCE_DIR}/src/voice/voice_engine.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/voice_engine.h
+    ${CMAKE_SOURCE_DIR}/src/voice/kws_logic.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/kws_logic.h
+    ${CMAKE_SOURCE_DIR}/src/platform/platform.cpp
+    ${CMAKE_SOURCE_DIR}/src/platform/platform.h
+)
+target_include_directories(tst_voice_vm PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/vm
+    ${CMAKE_SOURCE_DIR}/src/voice
+    ${CMAKE_SOURCE_DIR}/src/platform
+)
+target_link_libraries(tst_voice_vm PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Test)
+
+add_test(NAME voice_vm COMMAND tst_voice_vm)
+set_tests_properties(voice_vm PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

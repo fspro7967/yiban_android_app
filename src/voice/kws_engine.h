@@ -41,6 +41,8 @@ public:
 
     // 采集线程自己退出时（JNI 回调）在主线程调：清标志并尝试重连（审计 PR #18 B-3）
     void handleCaptureStopped();
+    // 连续收到全零静音（后台/灭屏被系统静音）时上报（审计第二轮）
+    void handleMicSilenced();
 
     // 外部（JNI）喂 16 kHz 单声道 PCM16。调用方必须持有全局锁（见 kws_engine.cpp）。
     void feedPcm(const qint16 *samples, int count);

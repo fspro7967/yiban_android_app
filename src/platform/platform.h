@@ -92,6 +92,9 @@ void stopVoiceListening();
 void setAssistantVoiceResultListener(VoiceResultListener listener);
 void startVoiceListeningForAssistant(int timeoutMs = 8000);
 
+// AG2：通知栏「关闭」按钮（ListenService）→ VoiceVM 关掉「叫一声就应」开关（审计第二轮 P2-8）。
+void setListenStopListener(std::function<void()> listener);
+
 // AG2 · S4：唤醒词采集开关（AudioRecord，16 kHz 单声道 PCM 交给 KwsEngine）。
 // 返回是否真的开起来了：没有麦克风权限、麦克风被占用、设备不支持都是 false。
 // 桌面恒返回 false。

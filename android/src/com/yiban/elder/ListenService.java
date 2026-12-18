@@ -4,8 +4,10 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
@@ -31,6 +33,9 @@ public final class ListenService extends Service {
     private static final String TAG = "kws.ListenService";
     private static final String CHANNEL_ID = "listen";
     private static final int NOTIF_ID = 9100;
+    private static final String ACTION_STOP = "com.yiban.elder.LISTEN_STOP";
+
+    private BroadcastReceiver mStopReceiver;
 
     public static void start(Context ctx) {
         if (ctx == null) {
@@ -97,6 +102,19 @@ public final class ListenService extends Service {
         if (contentIntent != null) {
             builder.setContentIntent(contentIntent);
         }
+        // 通知栏「关闭」按钮：看护人不用进 App 也能停（审计第二轮 P2-8）。
+        // 用动态广播接收器（服务还在跑时一定收得到），收到后通知 C++ 关掉开关。
+        try {
+            Intent stopIntent = new Intent(ACTION_STOP).setPackage(getPackageName());
+            int stopFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                stopFlags |= android.app.PendingIntent.FLAG_IMMUTABLE;
+            }
+            android.app.PendingIntent stopPi =
+                    android.app.PendingIntent.getBroadcast(this, 1, stopIntent, stopFlags);
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "关闭", stopPi);
+        } catch (Throwable ignored) {
+        }
         Notification n = builder.build();
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -128,8 +146,37 @@ public final class ListenService extends Service {
     }
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        // 通知栏「关闭」按钮 → 让 C++ 关掉「叫一声就应」开关（会停采集、停本服务）
+        mStopReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                try {
+                    YibanPlatform.onListenStopRequested();
+                } catch (Throwable ignored) {
+                }
+                stopSelf();
+            }
+        };
+        IntentFilter filter = new IntentFilter(ACTION_STOP);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(mStopReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(mStopReceiver, filter);
+        }
+    }
+
+    @Override
     public void onDestroy() {
         super.onDestroy();
+        if (mStopReceiver != null) {
+            try {
+                unregisterReceiver(mStopReceiver);
+            } catch (Throwable ignored) {
+            }
+            mStopReceiver = null;
+        }
     }
 
     @Override

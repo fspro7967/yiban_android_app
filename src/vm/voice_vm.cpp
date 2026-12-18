@@ -30,9 +30,23 @@ VoiceVM *VoiceVM::create(QQmlEngine *, QJSEngine *)
 }
 
 VoiceVM::VoiceVM(QObject *parent)
+    : VoiceVM(createVoiceEngine(), parent)
+{
+}
+
+VoiceVM *VoiceVM::createForTest(VoiceEngine *engine)
+{
+    return new VoiceVM(engine, nullptr);
+}
+
+VoiceVM::VoiceVM(VoiceEngine *engine, QObject *parent)
     : QObject(parent)
 {
-    m_engine = createVoiceEngine(this);
+    m_engine = engine;
+    if (m_engine && !m_engine->parent())
+        m_engine->setParent(this);
+    // 通知栏「关闭」按钮：关掉「叫一声就应」开关（会停采集、停前台服务并写回 QSettings）
+    Platform::setListenStopListener([this] { setEnabled(false); });
     connect(m_engine, &VoiceEngine::wakeWordDetected, this, [this](const QString &word) {
         handleWakeWord(word);
     });
@@ -105,6 +119,7 @@ VoiceVM::VoiceVM(QObject *parent)
 
 VoiceVM::~VoiceVM()
 {
+    Platform::setListenStopListener(nullptr);
     if (m_serviceOn)
         Platform::stopListenService();
 }

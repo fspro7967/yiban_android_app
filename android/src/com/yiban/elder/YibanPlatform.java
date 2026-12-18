@@ -73,6 +73,8 @@ public final class YibanPlatform {
 
     /** C++ 侧 platform.cpp 注册的 native 回调：把识别到的原始文本送回主线程处理。 */
     public static native void onVoiceResult(String text);
+    // AG2：通知栏「关闭」按钮 → C++ 关掉「叫一声就应」开关（ListenService 调）
+    public static native void onListenStopRequested();
 
     private YibanPlatform() {
     }
