@@ -478,13 +478,26 @@ public final class YibanPlatform {
      * 意图判定交给 C++ 的 VoiceIntent，这里不碰业务。
      */
     public static synchronized void startListening(Context ctx) {
+        startListeningInternal(ctx, 3000);
+    }
+
+    /**
+     * AG2：唤醒后"听一句"用。和提醒确认走同一条识别，但超时更长
+     * （问一句话 3 秒太短）；结果由 C++ 侧按模式分流到 assistant 回调。
+     */
+    public static synchronized void startListeningForAssistant(Context ctx, int timeoutMs) {
+        startListeningInternal(ctx, timeoutMs <= 0 ? 8000 : timeoutMs);
+    }
+
+    private static synchronized void startListeningInternal(Context ctx, int timeoutMs) {
         // SpeechRecognizer 只能在主线程创建/启动（Android 主线程检查）。Qt 侧如果不是从
         // Android 主线程调过来，会抛异常并被下面的 catch 吞掉，表现为"永远没结果"。
         // 审计 PR #18 §5：先保险兜到主线程，再走原逻辑。
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             final Context appCtx = ctx;
+            final int t = timeoutMs;
             new android.os.Handler(android.os.Looper.getMainLooper()).post(
-                    () -> startListening(appCtx));
+                    () -> startListeningInternal(appCtx, t));
             return;
         }
         if (ctx == null || !canListen(ctx)) {
@@ -523,13 +536,13 @@ public final class YibanPlatform {
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
             sRecognizer.startListening(intent);
-            // 3 秒没出结果就放弃，绝不把提醒流程卡住（接口冻结清单规则 2）。
+            // 超时没出结果就放弃，绝不把流程卡住（接口冻结清单规则 2）。
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
                 if (!sVoiceResultSent) {
-                    Log.w("YibanPlatform", "ASR timeout 3s -> fallback to buttons");
+                    Log.w("YibanPlatform", "ASR timeout " + timeoutMs + "ms");
                     fireVoiceResult("");
                 }
-            }, 3000);
+            }, timeoutMs);
         } catch (Throwable t) {
             Log.w("YibanPlatform", "startListening failed: " + t);
             fireVoiceResult("");

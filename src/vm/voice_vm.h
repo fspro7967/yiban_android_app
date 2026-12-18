@@ -129,5 +129,6 @@ private:
     int m_idleTimeoutSec = 8;
     bool m_pauseWhileSpeaking = true;
     bool m_speaking = false;
-    bool m_paused = false;   // 临时让出麦克风（提醒页语音确认 / 将来的 listenUtterance）
+    bool m_paused = false;   // 临时让出麦克风（提醒页语音确认 / 呼救页）
+    bool m_awaitingUtterance = false;   // 唤醒应答播完后要切到"听一句"
 };

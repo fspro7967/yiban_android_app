@@ -4,6 +4,7 @@
 #include "kws_logic.h"
 #include "platform.h"
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
@@ -86,10 +87,20 @@ KwsEngine::KwsEngine(QObject *parent)
 {
     // 注意：这里不设置 g_current。init 成功后才登记（审计 P0-2），
     // 否则一个失败/未初始化的实例会抢走 JNI 回调。
+#if defined(Q_OS_ANDROID)
+    // 唤醒后"听一句"的结果：平台层按模式回调到这里，不覆盖提醒确认的监听器
+    Platform::setAssistantVoiceResultListener([this](const QString &text) {
+        emit utteranceDetected(text);
+    });
+#endif
 }
 
 KwsEngine::~KwsEngine()
 {
+#if defined(Q_OS_ANDROID)
+    // 平台层还存着指向 this 的 assistant 监听器，先摘掉，避免之后回调到已析构的对象
+    Platform::setAssistantVoiceResultListener(nullptr);
+#endif
     // 后台加载还在跑就先等它结束：worker 抓着 this，提前销毁会 UAF。
     if (m_initializing && m_initFuture.isRunning())
         m_initFuture.waitForFinished();
@@ -276,6 +287,7 @@ bool KwsEngine::startListening()
         return false;
     }
     m_listening = true;
+    Platform::startListenService();     // microphone 前台服务：灭屏/后台继续听（W3）
     qInfo().noquote() << "kws: 开始监听";
     return true;
 }
@@ -284,6 +296,7 @@ void KwsEngine::stopListening()
 {
     if (m_listening) {
         Platform::stopAudioCapture();
+        Platform::stopListenService();
         m_listening = false;
         qInfo().noquote() << "kws: 停止监听";
     }
@@ -293,6 +306,35 @@ void KwsEngine::stopListening()
     QMutexLocker lock(&g_mutex);
     if (m_spotter && m_stream)
         SherpaOnnxResetKeywordStream(m_spotter, m_stream);
+#endif
+}
+
+void KwsEngine::handleCaptureStopped()
+{
+    // 采集线程不是被 stop() 停掉的（麦克风被占用、设备出错、权限被撤销）：
+    // C++ 这边原本不知道，m_listening 一直是 true（审计 B-3）。
+    if (!m_listening)
+        return;
+    m_listening = false;
+    qWarning().noquote() << "kws: 采集线程意外退出，尝试重开";
+    emit errorOccurred(QStringLiteral("mic_lost"),
+                       QStringLiteral("麦克风采集中断，正在重试"));
+    if (m_ready && Platform::startAudioCapture()) {
+        m_listening = true;
+        Platform::startListenService();
+        qInfo().noquote() << "kws: 已重新开始监听";
+    }
+}
+
+void KwsEngine::listenUtterance()
+{
+#if defined(Q_OS_ANDROID)
+    if (!m_ready)
+        return;
+    // 先把麦克风让出来，再起系统识别：两边同时录音时谁被静音取决于 ROM
+    stopListening();
+    Platform::startVoiceListeningForAssistant(8000);
+    qInfo().noquote() << "kws: 听一句（系统识别，最多 8 秒）";
 #endif
 }
 
@@ -345,7 +387,7 @@ void KwsEngine::feedPcm(const qint16 *samples, int count)
 
 #if defined(Q_OS_ANDROID)
 // ---------------------------------------------------------------- JNI 入口
-// Java 侧：android/src/com/yiban/elder/AudioCapture.java 的 native onPcm(short[], int)
+// Java 侧：android/src/com/yiban/elder/AudioCapture.java 的两个 native 回调
 extern "C" JNIEXPORT void JNICALL
 Java_com_yiban_elder_AudioCapture_onPcm(JNIEnv *env, jclass, jshortArray samples, jint count)
 {
@@ -361,5 +403,16 @@ Java_com_yiban_elder_AudioCapture_onPcm(JNIEnv *env, jclass, jshortArray samples
             e->feedPcm(reinterpret_cast<const qint16 *>(data), int(count));
     }
     env->ReleaseShortArrayElements(samples, data, JNI_ABORT);
+}
+
+// 采集线程自己退出了（不是 VoiceVM 叫停的）：切回主线程清标志并尝试重开（审计 B-3）
+extern "C" JNIEXPORT void JNICALL
+Java_com_yiban_elder_AudioCapture_onCaptureStopped(JNIEnv *, jclass)
+{
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [] {
+        QMutexLocker lock(&g_mutex);
+        if (KwsEngine *e = g_current)
+            e->handleCaptureStopped();
+    }, Qt::QueuedConnection);
 }
 #endif

@@ -228,22 +228,25 @@ void VoiceVM::handleWakeWord(const QString &word)
     setState(QStringLiteral("thinking"));
     restartIdleTimer();
     // manual 前缀：唤醒是老人主动喊的，夜间安静和 20 秒去重都不该拦（见 DeviceVM::doSpeak）
-    // 唤醒后"听一句"还没接（listenUtterance，下一批）。现在只说"我在"，
-    // 不要说"您说"——说了却听不到，审计 B-1。
+    // 应答完（handleSpeechFinished）就切到"听一句"（listenUtterance）。
+    m_awaitingUtterance = true;
     say(QStringLiteral("我在"), QStringLiteral("manual-wake"));
 }
 
 void VoiceVM::handleUtterance(const QString &text)
 {
-    const QString trimmed = text.trimmed();
-    if (trimmed.isEmpty() || !m_enabled)
-        return;
     m_idleTimer->stop();
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty() || !m_enabled) {
+        // 没听清 / 超时（系统识别 8 秒没结果会回空串）：回到待机继续听唤醒词
+        syncEngineState();
+        return;
+    }
     m_lastUtterance = trimmed;
     emit utteranceChanged();
 
     if (KwsLogic::containsSosWord(trimmed)) {
-        say(QStringLiteral("我在，马上联系家人。"), QStringLiteral("sos"));
+        // 呼救不再直接播报+拨号：交给 DeviceVM → Main.qml 的 5 秒可取消倒计时（审计 PR #18 A-1）
         emit sosWordHeard(trimmed);
     } else {
         emit utteranceRecognized(trimmed);
@@ -260,6 +263,16 @@ void VoiceVM::handleSpeechStarted()
 void VoiceVM::handleSpeechFinished()
 {
     m_speaking = false;
+    if (m_awaitingUtterance) {
+        // 唤醒应答播完：切到"听一句"，让出麦克风给系统识别
+        m_awaitingUtterance = false;
+        setState(QStringLiteral("thinking"));
+        if (m_engine) {
+            m_engine->listenUtterance();
+            restartIdleTimer();      // 8 秒还没说完 → onIdleTimeout 回到待机
+            return;
+        }
+    }
     syncEngineState();
 }
 
@@ -273,6 +286,11 @@ void VoiceVM::onIdleTimeout()
     // 唤醒后一直没说话：回到待机，别一直开着麦克风
     m_lastUtterance.clear();
     emit utteranceChanged();
+    if (m_awaitingUtterance) {
+        m_awaitingUtterance = false;
+        // 还没听到一句就超时：停掉系统识别，不然它晚到的结果会被当成下一轮输入
+        Platform::stopVoiceListening();
+    }
     syncEngineState();
 }
 
@@ -316,13 +334,10 @@ void VoiceVM::syncEngineState()
         setState(QStringLiteral("paused"));
         return;
     }
-    if (m_state == QLatin1String("thinking"))
-        setState(QStringLiteral("listening"));
-    if (m_state != QLatin1String("listening")) {
-        if (!m_engine->startListening()) {
-            setState(QStringLiteral("no_mic"));
-            return;
-        }
+    // KwsEngine::startListening 是幂等的：已经在听时直接返回 true
+    if (!m_engine->startListening()) {
+        setState(QStringLiteral("no_mic"));
+        return;
     }
     setState(QStringLiteral("listening"));
 }

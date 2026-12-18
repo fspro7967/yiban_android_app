@@ -15,9 +15,19 @@ namespace {
 // B2-9：Java→C++ 的语音识别结果回调。只保存监听器并负责切回主线程，
 // 不判业务——意图判定在 VoiceIntent，动作在 DeviceVM。
 VoiceResultListener s_voiceListener;
+// AG2：唤醒后"听一句"的结果单独走这里，不和上面的提醒确认抢回调。
+VoiceResultListener s_assistantVoiceListener;
+bool s_voiceForAssistant = false;
 
 void deliverVoiceResult(const QString &text)
 {
+    if (s_voiceForAssistant) {
+        // 一次结果只认一次模式：不管走哪条路，处理完都回落成提醒确认
+        s_voiceForAssistant = false;
+        if (s_assistantVoiceListener)
+            s_assistantVoiceListener(text);
+        return;
+    }
     if (s_voiceListener)
         s_voiceListener(text);
 }
@@ -402,6 +412,28 @@ void setVoiceResultListener(VoiceResultListener listener)
     s_voiceListener = std::move(listener);
 }
 
+void setAssistantVoiceResultListener(VoiceResultListener listener)
+{
+    s_assistantVoiceListener = std::move(listener);
+}
+
+void startVoiceListeningForAssistant(int timeoutMs)
+{
+    s_voiceForAssistant = true;
+#ifdef Q_OS_ANDROID
+    const QJniObject context = activityContext();
+    if (!context.isValid()) {
+        s_voiceForAssistant = false;
+        return;
+    }
+    QJniObject::callStaticMethod<void>(kBridge, "startListeningForAssistant",
+                                       "(Landroid/content/Context;I)V",
+                                       context.object(), jint(timeoutMs));
+#else
+    Q_UNUSED(timeoutMs)
+#endif
+}
+
 bool canListen()
 {
 #ifdef Q_OS_ANDROID
@@ -420,6 +452,8 @@ bool canListen()
 
 void startVoiceListening()
 {
+    // 提醒确认路径：确保结果不会误送到 assistant 那个监听器
+    s_voiceForAssistant = false;
 #ifdef Q_OS_ANDROID
     const QJniObject context = activityContext();
     if (!context.isValid())
@@ -433,6 +467,7 @@ void startVoiceListening()
 
 void stopVoiceListening()
 {
+    s_voiceForAssistant = false;
 #ifdef Q_OS_ANDROID
     QJniObject::callStaticMethod<void>(kBridge, "stopListening", "()V");
 #endif
@@ -458,6 +493,30 @@ void stopAudioCapture()
 {
 #ifdef Q_OS_ANDROID
     QJniObject::callStaticMethod<void>("com/yiban/elder/AudioCapture", "stop", "()V");
+#endif
+}
+
+void startListenService()
+{
+#ifdef Q_OS_ANDROID
+    const QJniObject context = activityContext();
+    if (!context.isValid())
+        return;
+    QJniObject::callStaticMethod<void>(
+            "com/yiban/elder/ListenService", "start",
+            "(Landroid/content/Context;)V", context.object());
+#endif
+}
+
+void stopListenService()
+{
+#ifdef Q_OS_ANDROID
+    const QJniObject context = activityContext();
+    if (!context.isValid())
+        return;
+    QJniObject::callStaticMethod<void>(
+            "com/yiban/elder/ListenService", "stop",
+            "(Landroid/content/Context;)V", context.object());
 #endif
 }
 

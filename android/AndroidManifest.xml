@@ -26,6 +26,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- B2-2：连着灯板时的连接前台服务，Android 14 起要单独声明类型权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- AG2 · S4：唤醒词监听的前台服务（microphone 类型），灭屏/后台继续听 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- 把闹铃音量拉到最大，静音模式下也能听见 -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
@@ -126,6 +128,15 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- AG2 · S4 / W3：唤醒词监听的前台服务（microphone 类型）。只在用户打开
+             "叫一声就应"且 App 在前台时启动；灭屏后 AudioRecord 才不会收到全零静音。 -->
+        <service
+            android:name="com.yiban.elder.ListenService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- B2-4：device owner 的 device admin。设成 owner 后 startLockTask 不弹
              "屏幕固定"确认；退出仍走 DeviceVM.exitKiosk() 的看护人通道。 -->

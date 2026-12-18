@@ -94,10 +94,11 @@ void TestKws::assetsKeywordsAndTokensConsistent()
 
     const QStringList words = KwsLogic::displayWordsFromKeywords(kw);
     QVERIFY2(words.contains(QStringLiteral("小伴小伴")), "assets 的 keywords.txt 里没有唤醒词");
-    // 呼救词暂时不放进 assets：确认/冷却流程做好之前，命中会直接拨号发短信（PR #18 A-1）
-    for (const QString &w : KwsLogic::sosWords())
-        QVERIFY2(!words.contains(w),
-                 qPrintable(QStringLiteral("assets 里不该有呼救词: ") + w));
+    // 呼救词只收连喊两遍的"救命救命"；单次"救命"不收——电视里喊一声不该拨号（审计 PR #18 A-1）
+    QVERIFY2(words.contains(QStringLiteral("救命救命")),
+             "assets 的 keywords.txt 里缺呼救词「救命救命」");
+    QVERIFY2(!words.contains(QStringLiteral("救命")),
+             "assets 的 keywords.txt 不该有单次「救命」");
 
     // 每行 @ 前面的拼音 token 都要在 tokens.txt 里
     for (const QString &raw : kw.split(QLatin1Char('\n'))) {

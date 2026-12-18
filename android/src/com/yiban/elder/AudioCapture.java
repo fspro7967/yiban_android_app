@@ -153,6 +153,9 @@ public final class AudioCapture {
             // 闹钟/SOS/设备心跳都会跟着挂，所以这里必须兜住。
             Log.w(TAG, "采集线程异常，停止采集", t);
         } finally {
+            // s.running 还是 true = 不是 stop() 叫停的，是线程自己退出来的（出错/麦克风没了）：
+            // 通知 C++ 清标志并重试（审计 PR #18 B-3）。
+            final boolean unexpected = s.running;
             s.running = false;   // 只改本会话的标志
             try {
                 s.rec.stop();
@@ -160,6 +163,12 @@ public final class AudioCapture {
                 // 没在录的时候 stop 会抛，忽略即可
             }
             s.rec.release();     // 由采集线程负责释放
+            if (unexpected) {
+                try {
+                    onCaptureStopped();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 
@@ -187,4 +196,7 @@ public final class AudioCapture {
 
     /** C++ 实现：src/voice/kws_engine.cpp 的 Java_com_yiban_elder_AudioCapture_onPcm */
     private static native void onPcm(short[] samples, int count);
+
+    /** C++ 实现：采集线程意外退出时通知（kws_engine.cpp 的 onCaptureStopped） */
+    private static native void onCaptureStopped();
 }

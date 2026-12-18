@@ -37,6 +37,10 @@ public:
     virtual bool startListening();
     virtual void stopListening();
 
+    // 唤醒后"听一句"：停下 KWS 采集，切到整句识别；结果经 utteranceDetected 送回。
+    // 桌面 NullEngine 是空操作。
+    virtual void listenUtterance();
+
 signals:
     // 后端就绪状态变了（模型在后台加载完 / 加载失败）。VoiceVM 收到后刷新 state。
     void readyChanged();

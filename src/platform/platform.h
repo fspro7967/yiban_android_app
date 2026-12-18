@@ -87,11 +87,21 @@ bool canListen();
 void startVoiceListening();
 void stopVoiceListening();
 
+// AG2：唤醒后"听一句"用。走同一条系统识别，但结果回调到独立的 assistant 监听器，
+// 不覆盖 B2-9 提醒确认的那个（接口冻结清单 §4.5）。timeoutMs 缺省 8000。
+void setAssistantVoiceResultListener(VoiceResultListener listener);
+void startVoiceListeningForAssistant(int timeoutMs = 8000);
+
 // AG2 · S4：唤醒词采集开关（AudioRecord，16 kHz 单声道 PCM 交给 KwsEngine）。
 // 返回是否真的开起来了：没有麦克风权限、麦克风被占用、设备不支持都是 false。
 // 桌面恒返回 false。
 bool startAudioCapture();
 void stopAudioCapture();
+
+// AG2：唤醒词监听的 microphone 前台服务（灭屏/后台继续听，通知栏有「正在听」）。
+// 只能在 App 前台时启动（Android 12+ 后台启动 microphone 类型会抛异常）。
+void startListenService();
+void stopListenService();
 
 // B2-2：连着灯板时起前台服务保活（connectedDevice 类型，常驻通知），断开时停掉。
 void startConnectionService();

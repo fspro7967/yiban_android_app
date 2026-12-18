@@ -207,6 +207,10 @@ private:
     bool m_voiceListening = false;
     bool m_micGranted = false;        // 上一次刷新时的麦克风权限（从无到有时让 VoiceVM 重试开麦）
     QString m_lastVoiceFailure;       // 上次提示过的语音错误码（同错只弹一次）
+    qint64 m_lastVoiceSosAt = 0;      // 上一次语音呼救尝试的时间
+    bool m_lastVoiceSosDelivered = false; // 上一次语音呼救真的拨出/发了短信（冷却依据）
+    bool m_pendingVoiceSos = false;   // 这次 sos() 是语音触发的（决定短信文案）
+    QString m_voiceSosWord;           // 语音触发的呼救词（写进短信）
     QString m_role = QStringLiteral("elder");
     QString m_serverUrl = QStringLiteral("http://101.245.109.50:8000/v1");
     bool m_networkInfoReady = false; // 系统联网状态后端是否加载成功

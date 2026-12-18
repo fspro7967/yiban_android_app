@@ -213,8 +213,20 @@ DeviceVM::DeviceVM(QObject *parent)
 
     // W3 / ADR-0001：呼救词本地命中 → 走和按钮同一条呼救入口（Main.qml 的 startSos()，
     // 它有联系人检查 + 5 秒可取消倒计时），不再直接 sos(1)（审计 PR #18 A-1）。
-    // 注：PR #18 期间呼救词暂时从 keywords.txt 拿掉，等确认/冷却流程验过后再加回来。
+    // 冷却只在"上一次语音呼救真的拨出/发出短信"后 60 秒内生效；取消或失败不冷却。
     connect(VoiceVM::instance(), &VoiceVM::sosWordHeard, this, [this](const QString &word) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (m_lastVoiceSosDelivered && m_lastVoiceSosAt > 0
+                && now - m_lastVoiceSosAt < 60000) {
+            AppCore::instance()->logOperation(
+                QStringLiteral("呼救"),
+                QStringLiteral("60 秒内重复的语音呼救「%1」，已忽略").arg(word));
+            return;
+        }
+        m_voiceSosWord = word;
+        m_pendingVoiceSos = true;
+        m_lastVoiceSosAt = now;
+        m_lastVoiceSosDelivered = false;   // 等 sos() 真的拨出/发短信才置 true
         AppCore::instance()->logOperation(
             QStringLiteral("呼救"), QStringLiteral("识别到呼救词「%1」，进入呼救倒计时").arg(word));
         emit voiceSosRequested(word);
@@ -840,8 +852,10 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
         Platform::speak(text);
         m_speaking = true;
         emit audioChanged();
-        // 系统 TTS 没有回调，按字数估一个时长把 speaking 复位（200ms/字，1.5–15s）
-        m_speakTimer->start(qBound(1500, int(text.length()) * 200, 15000));
+        // 系统 TTS 没有回调，按字数估一个时长把 speaking 复位（200ms/字，1.5–15s）。
+        // 语速慢的时候每个字占的时间更长：0.75 倍速 → 约 267ms/字（审计 PR #18 B-7）。
+        const double msPerChar = 200.0 / qBound(0.5, m_speechRate, 2.0);
+        m_speakTimer->start(qBound(1500, int(text.length() * msPerChar), 20000));
         return;
     }
 
@@ -978,6 +992,9 @@ void DeviceVM::sos(int level)
     AppCore *core = AppCore::instance();
     core->sos(); // 先记事件：即使下面拨号失败，日志里也要有这次呼救
 
+    const bool fromVoice = m_pendingVoiceSos;
+    m_pendingVoiceSos = false;   // 一次性：这次呼救的来源（决定短信文案）
+
     const QString phone = core->caregiverPhone();
     const QString name = core->elderName().isEmpty() ? QStringLiteral("老人")
                                                      : core->elderName();
@@ -1000,11 +1017,21 @@ void DeviceVM::sos(int level)
             Platform::requestPermission(Platform::Permission::Phone);
         }
         if (Platform::hasPermission(Platform::Permission::Sms)) {
-            smsed = Platform::sendSms(
-                phone, QStringLiteral("【颐伴】%1 刚刚按下了紧急呼救，请立刻联系。").arg(name));
+            // 语音触发的呼救，短信要写清是"听到"，别让家属以为老人自己按了（审计 B-10）
+            const QString text = fromVoice
+                    ? QStringLiteral("【颐伴】手机听到 %1 喊「%2」，请立刻联系确认。")
+                              .arg(name, m_voiceSosWord)
+                    : QStringLiteral("【颐伴】%1 刚刚按下了紧急呼救，请立刻联系。").arg(name);
+            smsed = Platform::sendSms(phone, text);
         } else {
             Platform::requestPermission(Platform::Permission::Sms);
         }
+    }
+
+    if (dialed || smsed) {
+        // 语音呼救真的拨出/发了短信才进入 60 秒冷却（审计 A-1：失败、取消都不冷却）
+        if (m_lastVoiceSosAt > 0)
+            m_lastVoiceSosDelivered = true;
     }
 
     if (!dialed && !smsed) {

@@ -41,6 +41,10 @@ void VoiceEngine::stopListening()
 {
 }
 
+void VoiceEngine::listenUtterance()
+{
+}
+
 namespace {
 
 // 还没接语音后端时的占位实现：不崩、不占麦克风，只是"听不见"。
