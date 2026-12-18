@@ -243,10 +243,13 @@ ApplicationWindow {
         theme: window.theme
         // 呼救页打开期间让出麦克风，不让唤醒词采集和倒计时/拨号抢（审计 PR #18 A-1）
         onActiveChanged: {
-            if (active)
+            if (active) {
                 VoiceVM.pauseListening()
-            else
+            } else {
+                // 倒计时结束或取消：清掉"本次呼救来自语音"的标记，别串到下一次按钮呼救（审计第二轮 P1-4）
+                DeviceVM.clearPendingVoiceSos()
                 VoiceVM.resumeListening()
+            }
         }
     }
 

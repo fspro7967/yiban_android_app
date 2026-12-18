@@ -12,9 +12,11 @@
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPointer>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QTimer>
 #include <QtConcurrent>
 
 #include <cstring>
@@ -287,7 +289,6 @@ bool KwsEngine::startListening()
         return false;
     }
     m_listening = true;
-    Platform::startListenService();     // microphone 前台服务：灭屏/后台继续听（W3）
     qInfo().noquote() << "kws: 开始监听";
     return true;
 }
@@ -296,7 +297,6 @@ void KwsEngine::stopListening()
 {
     if (m_listening) {
         Platform::stopAudioCapture();
-        Platform::stopListenService();
         m_listening = false;
         qInfo().noquote() << "kws: 停止监听";
     }
@@ -312,18 +312,23 @@ void KwsEngine::stopListening()
 void KwsEngine::handleCaptureStopped()
 {
     // 采集线程不是被 stop() 停掉的（麦克风被占用、设备出错、权限被撤销）：
-    // C++ 这边原本不知道，m_listening 一直是 true（审计 B-3）。
+    // 先清标志，2 秒后重试一次；重试也失败才告诉 VoiceVM 进入 no_mic（审计第二轮 P2-9）。
     if (!m_listening)
         return;
     m_listening = false;
-    qWarning().noquote() << "kws: 采集线程意外退出，尝试重开";
-    emit errorOccurred(QStringLiteral("mic_lost"),
-                       QStringLiteral("麦克风采集中断，正在重试"));
-    if (m_ready && Platform::startAudioCapture()) {
-        m_listening = true;
-        Platform::startListenService();
-        qInfo().noquote() << "kws: 已重新开始监听";
-    }
+    qWarning().noquote() << "kws: 采集线程意外退出，2 秒后重试";
+    QTimer::singleShot(2000, this, [this] {
+        if (!m_ready || m_listening)
+            return;
+        if (Platform::startAudioCapture()) {
+            m_listening = true;
+            qInfo().noquote() << "kws: 已重新开始监听";
+        } else {
+            qWarning().noquote() << "kws: 重新开始监听失败";
+            emit errorOccurred(QStringLiteral("mic_lost"),
+                               QStringLiteral("麦克风采集中断，暂时听不到了"));
+        }
+    });
 }
 
 void KwsEngine::listenUtterance()
@@ -405,14 +410,18 @@ Java_com_yiban_elder_AudioCapture_onPcm(JNIEnv *env, jclass, jshortArray samples
     env->ReleaseShortArrayElements(samples, data, JNI_ABORT);
 }
 
-// 采集线程自己退出了（不是 VoiceVM 叫停的）：切回主线程清标志并尝试重开（审计 B-3）
+// 采集线程自己退出了（不是 VoiceVM 叫停的）：切回主线程清标志并重试（审计 B-3）
 extern "C" JNIEXPORT void JNICALL
 Java_com_yiban_elder_AudioCapture_onCaptureStopped(JNIEnv *, jclass)
 {
     QMetaObject::invokeMethod(QCoreApplication::instance(), [] {
-        QMutexLocker lock(&g_mutex);
-        if (KwsEngine *e = g_current)
-            e->handleCaptureStopped();
+        QPointer<KwsEngine> engine;
+        {
+            QMutexLocker lock(&g_mutex);
+            engine = g_current;
+        }
+        if (engine)
+            engine->handleCaptureStopped();
     }, Qt::QueuedConnection);
 }
 #endif

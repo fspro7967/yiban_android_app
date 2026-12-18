@@ -68,6 +68,8 @@ public final class YibanPlatform {
     private static volatile boolean sListening = false;
     /** 一次识别只回传一次结果（onResults / onError / 超时 只认第一个）。 */
     private static volatile boolean sVoiceResultSent = false;
+    // 每次开始识别递增：旧会话迟到的回调/超时不能影响新一轮（审计 PR #18 第二轮 P2-3）
+    private static volatile long sVoiceSession = 0;
 
     /** C++ 侧 platform.cpp 注册的 native 回调：把识别到的原始文本送回主线程处理。 */
     public static native void onVoiceResult(String text);
@@ -507,6 +509,7 @@ public final class YibanPlatform {
         }
         stopListeningLocked();
         sVoiceResultSent = false;
+        final long session = ++sVoiceSession;
         try {
             final Context app = ctx.getApplicationContext();
             sRecognizer = SpeechRecognizer.createSpeechRecognizer(app);
@@ -517,10 +520,12 @@ public final class YibanPlatform {
                 @Override public void onBufferReceived(byte[] buffer) { }
                 @Override public void onEndOfSpeech() { sListening = false; }
                 @Override public void onError(int error) {
+                    if (session != sVoiceSession) return;
                     Log.w("YibanPlatform", "ASR error=" + error);
                     fireVoiceResult("");   // 认不出是常态，降级为按钮
                 }
                 @Override public void onResults(android.os.Bundle results) {
+                    if (session != sVoiceSession) return;
                     ArrayList<String> matches = results.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION);
                     fireVoiceResult(matches == null || matches.isEmpty()
@@ -538,7 +543,7 @@ public final class YibanPlatform {
             sRecognizer.startListening(intent);
             // 超时没出结果就放弃，绝不把流程卡住（接口冻结清单规则 2）。
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                if (!sVoiceResultSent) {
+                if (session == sVoiceSession && !sVoiceResultSent) {
                     Log.w("YibanPlatform", "ASR timeout " + timeoutMs + "ms");
                     fireVoiceResult("");
                 }
@@ -563,11 +568,18 @@ public final class YibanPlatform {
     }
 
     public static synchronized void stopListening() {
+        // SpeechRecognizer 只能在主线程操作：和 start 一样先兜到主线程（审计第二轮 P2-5）
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(
+                    () -> stopListening());
+            return;
+        }
         stopListeningLocked();
     }
 
     private static void stopListeningLocked() {
         sListening = false;
+        sVoiceSession++;   // 让旧会话迟到的回调/超时失效
         if (sRecognizer != null) {
             try {
                 sRecognizer.stopListening();

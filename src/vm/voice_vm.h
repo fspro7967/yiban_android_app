@@ -120,6 +120,8 @@ private:
     void setState(const QString &state);
     void restartIdleTimer();
     void syncEngineState();
+    void ensureListenService();
+    void stopListenServiceIfOn();
 
     VoiceEngine *m_engine = nullptr;
     QTimer *m_idleTimer = nullptr;
@@ -129,6 +131,10 @@ private:
     int m_idleTimeoutSec = 8;
     bool m_pauseWhileSpeaking = true;
     bool m_speaking = false;
-    bool m_paused = false;   // 临时让出麦克风（提醒页语音确认 / 呼救页）
+    // 临时让出麦克风的来源计数：呼救页和提醒页语音确认可能同时暂停，
+    // 用计数才不会一方 resume 就把另一方的暂停也解掉（审计 PR #18 第二轮 P2-2）。
+    int m_pauseCount = 0;
     bool m_awaitingUtterance = false;   // 唤醒应答播完后要切到"听一句"
+    bool m_listeningUtterance = false;  // 系统识别正在"听一句"（超时/要停它时用）
+    bool m_serviceOn = false;           // ListenService（前台服务）当前是否在跑
 };

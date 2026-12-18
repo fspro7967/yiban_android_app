@@ -16,11 +16,15 @@ import android.util.Log;
  *
  * Android 9 起，后台 App 的 AudioRecord 不会报错，只会一直收到全零静音；灭屏后想继续听
  * 唤醒词，必须用 microphone 类型的前台服务把进程顶在前台。本服务只做两件事：
- *   1. 发常驻通知，告诉用户"正在听"，并提供"关闭"；
+ *   1. 发常驻通知，告诉用户"正在听"，点通知可回到 App 里关掉；
  *   2. 维持前台优先级，音频采集仍由 AudioCapture.java 的线程完成。
  *
+ * 只跟着"用户打开/关闭「叫一声就应」开关"起停，不要跟着每次暂停采集一起停——
+ * 播一次"我在"、到点提醒、听一句都会暂停采集，服务跟着停的话灭屏保活就没了
+ * （审计 PR #18 第二轮 P1-2）。
+ *
  * 只能在 Activity 可见时启动（Android 12+ 从后台启动 microphone 类型前台服务会抛异常），
- * 所以由 KwsEngine::startListening()（用户刚点了开关）经 Platform 调过来。
+ * 所以由 VoiceVM 在用户刚点了开关 / 采集真的开始时经 Platform 调过来。
  */
 public final class ListenService extends Service {
 
@@ -49,10 +53,15 @@ public final class ListenService extends Service {
         if (ctx == null) {
             return;
         }
-        try {
-            ctx.stopService(new Intent(ctx, ListenService.class));
-        } catch (Throwable ignored) {
-        }
+        // 如果 startForegroundService 之后紧接着 stop，部分系统版本会判"起了前台服务却没调
+        // startForeground"而崩溃（审计第二轮 P1-8）。延迟 600ms 再停，给 onStartCommand 跑完的机会。
+        final Context app = ctx.getApplicationContext();
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            try {
+                app.stopService(new Intent(app, ListenService.class));
+            } catch (Throwable ignored) {
+            }
+        }, 600);
     }
 
     @Override
@@ -62,15 +71,33 @@ public final class ListenService extends Service {
         if (icon == 0) {
             icon = android.R.drawable.ic_dialog_info;
         }
+        // 点通知回到 App（看护人可以在设置里关掉"叫一声就应"）
+        android.app.PendingIntent contentIntent = null;
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                int piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    piFlags |= android.app.PendingIntent.FLAG_IMMUTABLE;
+                }
+                contentIntent = android.app.PendingIntent.getActivity(this, 0, launch, piFlags);
+            }
+        } catch (Throwable ignored) {
+        }
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
-        Notification n = builder
-                .setSmallIcon(icon)
+        builder.setSmallIcon(icon)
                 .setContentTitle("颐伴正在听「小伴小伴」")
-                .setContentText("声音只在本机识别，不上传")
-                .setOngoing(true)
-                .build();
+                // 文案要和实际行为一致：唤醒词在本机识别；唤醒后说的话交给手机自带的语音识别服务
+                // （可能联网），对话内容还会上传到云端陪伴记录（审计 PR #18 第二轮 P0-1）。
+                .setContentText("唤醒词只在本机识别；唤醒后说的话由手机语音服务处理")
+                .setOngoing(true);
+        if (contentIntent != null) {
+            builder.setContentIntent(contentIntent);
+        }
+        Notification n = builder.build();
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
@@ -82,7 +109,8 @@ public final class ListenService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        return START_STICKY;
+        // 不要 START_STICKY：进程被杀后别留下一个没人管的"正在听"通知（审计第二轮 P2-8）
+        return START_NOT_STICKY;
     }
 
     private void ensureChannel() {

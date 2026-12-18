@@ -124,6 +124,8 @@ public:
     // 无麦克风权限时先申请权限并发 toast，不启动识别、绝不崩。
     Q_INVOKABLE void startVoiceConfirm(qint64 occurrenceId);
     Q_INVOKABLE void stopVoiceConfirm();
+    // 语音呼救倒计时被取消/结束时由 QML 调：清掉"本次呼救来自语音"的标记（审计第二轮 P1-4）
+    Q_INVOKABLE void clearPendingVoiceSos();
     Q_INVOKABLE void sos(int level);
     Q_INVOKABLE void enterKiosk();
     Q_INVOKABLE void exitKiosk();
@@ -205,6 +207,7 @@ private:
     bool m_speaking = false;
     qint64 m_voiceOccurrenceId = 0;  // B2-9：这次语音确认针对的提醒
     bool m_voiceListening = false;
+    quint64 m_voiceSession = 0;       // 语音确认会话号：超时兜底只停自己那一次（审计第二轮 P2-3）
     bool m_micGranted = false;        // 上一次刷新时的麦克风权限（从无到有时让 VoiceVM 重试开麦）
     QString m_lastVoiceFailure;       // 上次提示过的语音错误码（同错只弹一次）
     qint64 m_lastVoiceSosAt = 0;      // 上一次语音呼救尝试的时间

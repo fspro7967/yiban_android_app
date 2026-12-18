@@ -9,7 +9,7 @@
 //   * Android：KwsEngine（sherpa-onnx KeywordSpotter，只在用户打开开关时后台加载）；
 //   * 桌面 / 没有语音后端：NullEngine —— available() 一直 false，VoiceVM 的状态是
 //     unavailable，界面照常能画；
-//   * 整句识别（唤醒后听一句）还没接，将来在同一层加 listenUtterance。
+//   * 唤醒后"听一句"走 `listenUtterance()`（KwsEngine 里切系统 SpeechRecognizer）。
 //
 // 为什么单独抽一层：KWS/ASR 要跑在安卓上、要处理麦克风权限和前台服务，而 VoiceVM
 // 要的是"唤醒词出来了吗""这句话是什么"。把两者隔开，桌面构建和单测都不需要模型。

@@ -36,9 +36,19 @@ void TestKws::sosWordIsExactNotPrefix()
 
 void TestKws::containsSosWordInSentence()
 {
+    // 整句匹配：只由呼救词组成才算（可以重复喊）
     QVERIFY(KwsLogic::containsSosWord(QStringLiteral("救命")));
-    QVERIFY(KwsLogic::containsSosWord(QStringLiteral("快救命啊")));
-    QVERIFY(KwsLogic::containsSosWord(QStringLiteral("救命，我摔倒了")));
+    QVERIFY(KwsLogic::containsSosWord(QStringLiteral("救命！")));
+    QVERIFY(KwsLogic::containsSosWord(QStringLiteral("救命救命")));
+    QVERIFY(KwsLogic::containsSosWord(QStringLiteral("救命救命救命")));
+    QVERIFY(KwsLogic::containsSosWord(QStringLiteral("救救我")));
+    QVERIFY(KwsLogic::containsSosWord(QStringLiteral("我不行了")));
+    // 含"救命"但不是喊救：名词搭配 / 带别的句子 / 否定（审计 PR #18 P1-5）
+    QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("我的救命药放哪了")));
+    QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("他是我的救命恩人")));
+    QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("我不行了，先睡了")));
+    QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("救命，我摔倒了")));
+    QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("快救命啊")));
     QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("我今天还要干啥")));
     QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("")));
 }

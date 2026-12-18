@@ -16,6 +16,8 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QGuiApplication>
+#include <QMetaObject>
 #include <QSettings>
 #include <QSharedPointer>
 #include <QNetworkInformation>
@@ -174,6 +176,11 @@ DeviceVM::DeviceVM(QObject *parent)
                 m_lastVoiceFailure = code;
                 emit toast(message);
             });
+    // 语音恢复在听了：同一种错误下次还可以再提示一次（审计第二轮 P2-9：m_lastVoiceFailure 永不重置）
+    connect(VoiceVM::instance(), &VoiceVM::stateChanged, this, [this] {
+        if (VoiceVM::instance()->state() == QLatin1String("listening"))
+            m_lastVoiceFailure.clear();
+    });
     // 播报结束（m_speakTimer 估算时长后复位 speaking）同步告诉 VoiceVM，恢复监听状态。
     // 不再用 state() == "speaking" 判断：播报中关掉开关时状态会先变，播完就再也不复位（审计 B-4）。
     connect(this, &DeviceVM::audioChanged, this, [this] {
@@ -223,13 +230,30 @@ DeviceVM::DeviceVM(QObject *parent)
                 QStringLiteral("60 秒内重复的语音呼救「%1」，已忽略").arg(word));
             return;
         }
+        // 没填紧急联系人：别让老人以为在联系（审计第二轮 P1-1 / t05b）
+        if (AppCore::instance()->caregiverPhone().trimmed().isEmpty()) {
+            AppCore::instance()->logOperation(
+                QStringLiteral("呼救"), QStringLiteral("语音呼救但还没填紧急联系人"));
+            emit toast(QStringLiteral("还没有紧急联系人，请先到设置里填写"));
+            return;
+        }
         m_voiceSosWord = word;
         m_pendingVoiceSos = true;
         m_lastVoiceSosAt = now;
         m_lastVoiceSosDelivered = false;   // 等 sos() 真的拨出/发短信才置 true
+        // 兜底：如果 startSos() 因为倒计时已开等原因直接返回，15 秒后清掉来源标记，
+        // 否则下一次按钮呼救的短信会写成"手机听到…喊救命"（审计第二轮 P1-4）
+        QTimer::singleShot(15000, this, [this] { m_pendingVoiceSos = false; });
         AppCore::instance()->logOperation(
             QStringLiteral("呼救"), QStringLiteral("识别到呼救词「%1」，进入呼救倒计时").arg(word));
         emit voiceSosRequested(word);
+        // 灭屏 / 切到后台时用户看不到倒计时也取消不了：用全屏通知把倒计时页拉到前台
+        // （审计 PR #18 第二轮 P1-3）。前台时不发，免得平白多一条通知。
+        QGuiApplication *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+        if (!gui || gui->applicationState() != Qt::ApplicationActive) {
+            Platform::notify(9002, QStringLiteral("紧急呼救"),
+                             QStringLiteral("听到呼救词，5 秒后联系家人，点开可取消"), true);
+        }
     });
 
     // 陪伴记录上云：对话由上面两根线攒进 AppCore，SyncVM 防抖上传、成功后清空。
@@ -835,7 +859,8 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
     const bool assistant = tag.startsWith(QStringLiteral("assistant"));
     // 夜间安静只拦"到点自动播报"：用户主动点的和呼救播报必须出声，
     // 否则半夜发病按呼救反而没声音，这是安全事故。
-    if (nightQuietNow() && !manual && !emergency)
+    // 助手回复也是用户问出来的（夜里能喊醒，就该听得到回答，审计第二轮 P2-4）。
+    if (nightQuietNow() && !manual && !emergency && !assistant)
         return;
 
     if (Platform::isAndroid()) {
@@ -852,7 +877,7 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
         Platform::speak(text);
         m_speaking = true;
         emit audioChanged();
-        // 系统 TTS 没有回调，按字数估一个时长把 speaking 复位（200ms/字，1.5–15s）。
+        // 系统 TTS 没有回调，按字数估一个时长把 speaking 复位（200ms/字，1.5–20s）。
         // 语速慢的时候每个字占的时间更长：0.75 倍速 → 约 267ms/字（审计 PR #18 B-7）。
         const double msPerChar = 200.0 / qBound(0.5, m_speechRate, 2.0);
         m_speakTimer->start(qBound(1500, int(text.length() * msPerChar), 20000));
@@ -918,8 +943,10 @@ void DeviceVM::startVoiceConfirm(qint64 occurrenceId)
     Platform::startVoiceListening();
     // Platform::startVoiceListening() 在 context 无效时会直接返回、没有任何回调，
     // 这里加个兜底，避免 VoiceVM 一直停在 paused。
-    QTimer::singleShot(4000, this, [this] {
-        if (m_voiceListening)
+    // 按会话号区分：上一轮的兜底定时器不能把下一轮刚开始的识别停掉（审计第二轮 P2-3）。
+    const quint64 session = ++m_voiceSession;
+    QTimer::singleShot(4000, this, [this, session] {
+        if (m_voiceSession == session && m_voiceListening)
             stopVoiceConfirm();
     });
 }
@@ -932,6 +959,12 @@ void DeviceVM::stopVoiceConfirm()
     m_voiceListening = false;
     emit voiceListeningChanged();
     VoiceVM::instance()->resumeListening();
+}
+
+void DeviceVM::clearPendingVoiceSos()
+{
+    m_pendingVoiceSos = false;
+    Platform::cancelNotification(9002);   // 清掉上面那条全屏呼救通知（审计第二轮 P1-3）
 }
 
 void DeviceVM::onVoiceResult(const QString &text)
@@ -1028,10 +1061,10 @@ void DeviceVM::sos(int level)
         }
     }
 
-    if (dialed || smsed) {
-        // 语音呼救真的拨出/发了短信才进入 60 秒冷却（审计 A-1：失败、取消都不冷却）
-        if (m_lastVoiceSosAt > 0)
-            m_lastVoiceSosDelivered = true;
+    if (fromVoice && (dialed || smsed)) {
+        // 只有**语音来源**且真的拨出/发了短信才进入 60 秒冷却（审计第二轮 P1-4：
+        // 按一次呼救键不该屏蔽之后 60 秒的真实语音呼救）
+        m_lastVoiceSosDelivered = true;
     }
 
     if (!dialed && !smsed) {

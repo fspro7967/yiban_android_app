@@ -1,5 +1,9 @@
 #include "kws_logic.h"
 
+#include <QRegularExpression>
+
+#include <algorithm>
+
 namespace KwsLogic {
 
 QStringList sosWords()
@@ -22,15 +26,38 @@ bool isSosKeyword(const QString &word)
 
 bool containsSosWord(const QString &text)
 {
-    const QString trimmed = text.trimmed();
-    if (trimmed.isEmpty())
+    // 整句识别用**整句匹配**，不能 contains：
+    //   "我的救命药放哪了" / "他是我的救命恩人" 都会因为含"救命"被误判成呼救（审计 PR #18 P1-5）。
+    // 规则：去掉标点和空白后，整句只由呼救词组成（可以连喊多遍）才算。
+    //   "救命" / "救命！" / "救命救命" / "救命救命救命" → 呼救；
+    //   "救命，我摔倒了" / "我不行了，先睡了" → 不算（说话不是在喊救）。
+    static const QRegularExpression punct(
+            QStringLiteral("[\\s，。！？、,.!?;；:：\"'‘’“”（）()]+"));
+    QString s = text;
+    s.remove(punct);
+    if (s.isEmpty())
         return false;
-    const QStringList words = sosWords();
-    for (const QString &w : words) {
-        if (trimmed.contains(w))
-            return true;
+
+    QStringList words = sosWords();
+    std::sort(words.begin(), words.end(),
+              [](const QString &a, const QString &b) { return a.size() > b.size(); });
+
+    QString rest = s;
+    bool any = false;
+    while (!rest.isEmpty()) {
+        bool cut = false;
+        for (const QString &w : words) {
+            if (rest.startsWith(w)) {
+                rest.remove(0, w.size());
+                any = true;
+                cut = true;
+                break;
+            }
+        }
+        if (!cut)
+            return false;       // 剩下的不是呼救词 → 整句不算
     }
-    return false;
+    return any;
 }
 
 QStringList displayWordsFromKeywords(const QString &content)
