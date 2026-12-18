@@ -125,6 +125,7 @@ private:
 
     VoiceEngine *m_engine = nullptr;
     QTimer *m_idleTimer = nullptr;
+    QTimer *m_bgTimer = nullptr;   // 切后台 15 秒后停采集（审计 B-6）
     QString m_state;
     bool m_enabled = false;   // 默认关闭：常开麦克风要用户明确同意（审计 P1-4）
     QString m_lastUtterance;
@@ -137,4 +138,5 @@ private:
     bool m_awaitingUtterance = false;   // 唤醒应答播完后要切到"听一句"
     bool m_listeningUtterance = false;  // 系统识别正在"听一句"（超时/要停它时用）
     bool m_serviceOn = false;           // ListenService（前台服务）当前是否在跑
+    bool m_inBackground = false;        // 已切到后台超过 15 秒：停采集，回前台恢复
 };

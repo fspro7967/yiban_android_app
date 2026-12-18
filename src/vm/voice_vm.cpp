@@ -5,6 +5,7 @@
 #include "voice/voice_engine.h"
 
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QQmlEngine>
 #include <QRegularExpression>
 #include <QSettings>
@@ -58,6 +59,36 @@ VoiceVM::VoiceVM(QObject *parent)
     m_idleTimer = new QTimer(this);
     m_idleTimer->setSingleShot(true);
     connect(m_idleTimer, &QTimer::timeout, this, &VoiceVM::onIdleTimeout);
+
+    // B-6：切到后台 15 秒后停止麦克风采集，回到前台再恢复。
+    // 不立刻停：系统权限弹窗、下拉通知栏也会让 App 短暂失去焦点。
+    m_bgTimer = new QTimer(this);
+    m_bgTimer->setSingleShot(true);
+    connect(m_bgTimer, &QTimer::timeout, this, [this] {
+        m_inBackground = true;
+        m_awaitingUtterance = false;
+        if (m_listeningUtterance) {
+            Platform::stopVoiceListening();
+            m_listeningUtterance = false;
+        }
+        if (m_engine)
+            m_engine->stopListening();
+        syncEngineState();
+    });
+    if (auto *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+        connect(gui, &QGuiApplication::applicationStateChanged, this,
+                [this](Qt::ApplicationState state) {
+                    if (state == Qt::ApplicationActive) {
+                        m_bgTimer->stop();
+                        const bool wasBackground = m_inBackground;
+                        m_inBackground = false;
+                        if (wasBackground)
+                            syncEngineState();
+                    } else {
+                        m_bgTimer->start(15000);
+                    }
+                });
+    }
 
     // 常开麦克风默认关闭，必须由用户在设置里明确打开（审计 P1-4）。
     m_enabled = QSettings().value(QStringLiteral("voice/listenEnabled"), false).toBool();
@@ -315,7 +346,7 @@ void VoiceVM::handleSpeechStarted()
 void VoiceVM::handleSpeechFinished()
 {
     m_speaking = false;
-    if (m_awaitingUtterance && m_enabled && m_pauseCount == 0 && !m_speaking) {
+    if (m_awaitingUtterance && m_enabled && m_pauseCount == 0 && !m_inBackground && !m_speaking) {
         // 唤醒应答播完：切到"听一句"，让出麦克风给系统识别。
         // 关掉开关/进了呼救页的话不能再起识别（审计第二轮 P1-6 / t02 t03）。
         m_awaitingUtterance = false;
@@ -391,6 +422,13 @@ void VoiceVM::syncEngineState()
         return;
     }
     if (m_pauseCount > 0) {
+        m_idleTimer->stop();
+        m_engine->stopListening();
+        setState(QStringLiteral("paused"));
+        return;
+    }
+    if (m_inBackground) {
+        // 后台超过 15 秒：停采集（B-6），回前台再恢复
         m_idleTimer->stop();
         m_engine->stopListening();
         setState(QStringLiteral("paused"));
