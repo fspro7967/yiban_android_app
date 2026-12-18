@@ -24,7 +24,7 @@ Rectangle {
             return "雷达：没有人"
         var text = p.moving ? "雷达：有人在活动" : "雷达：有人，静止"
         if (!p.moving && p.still_s !== undefined)
-            text += " " + Math.round(p.still_s / 60) + " 分钟"
+            text += p.still_s < 60 ? " " + p.still_s + " 秒" : " " + Math.floor(p.still_s / 60) + " 分钟"
         if (p.dist_cm !== undefined)
             text += "，距离约 " + (p.dist_cm / 100).toFixed(1) + " 米"
         return text
@@ -74,8 +74,18 @@ Rectangle {
             theme: card.theme
             role: "label"
             color: card.theme.inkSoft
-            text: BoardVM.wifiMode ? "打开本机 2.4 GHz 热点，保持应用在前台。S3 通电后自动连接，无需蓝牙扫描。" : "外设板带人体雷达、灯板和确认键。提醒的声音仍然从手机或音箱出。"
+            text: BoardVM.wifiMode ? "S3 负责雷达和按键，C3 控制灯板。请保持应用在前台。正式提醒短按确认，长按 1.2 秒稍后提醒。" : "外设板带人体雷达、灯板和确认键。提醒的声音仍然从手机或音箱出。"
             wrapMode: Text.WordWrap
+        }
+
+        AppButton {
+            width: parent.width
+            visible: BoardVM.wifiMode && BoardVM.ready && BoardVM.panelReady
+            theme: card.theme
+            text: BoardVM.demoEnabled ? "停止联动演示" : "开始联动演示"
+            subtitle: "有人亮绿灯，静止 15 秒闪红灯，短按 BOOT 确认"
+            kind: "secondary"
+            onClicked: BoardVM.setDemo(!BoardVM.demoEnabled)
         }
 
         // ---- 还没绑定：扫描并挑一台 ----

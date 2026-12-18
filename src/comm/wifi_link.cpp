@@ -1,5 +1,7 @@
 #include "wifi_link.h"
+#ifndef YIBAN_WIFI_TEST
 #include "wifi_pair.h"
+#endif
 #include <QJsonDocument>
 #include <QUuid>
 
@@ -18,8 +20,25 @@ bool WifiLink::authorized(const QHttpServerRequest &req) const
 void WifiLink::resetDisplay()
 {
     expiry.stop();
+    previewState("off");
     display = {{"revision", revision()}, {"mode","off"}, {"color","off"},
                {"prio",2}, {"occurrence_id",0}, {"ttl_s",0}};
+}
+
+void WifiLink::previewState(const QString &color)
+{
+    if (preview.value("color").toString() == color) return;
+    blueTimeout.stop();
+    preview = {{"revision",revision()}, {"mode",color=="red" ? "flash" : color=="off" ? "off" : "solid"},
+               {"color",color}, {"prio",2}, {"occurrence_id",color=="red" ? -1 : 0}, {"ttl_s",0}};
+    if (color == "blue") blueTimeout.start(1500);
+}
+
+void WifiLink::setDemo(bool enabled)
+{
+    demo = enabled && online && panelUp();
+    previewState("off");
+    emit stateChanged();
 }
 
 void WifiLink::disconnectBoard()
@@ -27,6 +46,7 @@ void WifiLink::disconnectBoard()
     timeout.stop();
     radarTimeout.stop();
     online = false;
+    demo = false;
     resetDisplay();
     emit stateChanged();
 }
@@ -34,26 +54,35 @@ void WifiLink::disconnectBoard()
 WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
 {
     resetDisplay();
-    for (auto *timer : {&timeout, &expiry, &radarTimeout}) timer->setSingleShot(true);
+    for (auto *timer : {&timeout, &expiry, &radarTimeout, &panelTimeout, &blueTimeout}) timer->setSingleShot(true);
+    connect(&panelTimeout, &QTimer::timeout, this, [this] { setDemo(false); });
+    connect(&blueTimeout, &QTimer::timeout, this, [this] { previewState("off"); demo = false; emit stateChanged(); });
     connect(&timeout, &QTimer::timeout, this, &WifiLink::disconnectBoard);
     connect(&expiry, &QTimer::timeout, this, &WifiLink::resetDisplay);
     connect(&radarTimeout, &QTimer::timeout, this, [this] {
+        previewState("off");
         emit received("home/sensor/presence", {});
     });
     server.route("/home/display", Method::Get, [this](const QHttpServerRequest &req) -> Response {
         if (!authorized(req)) return Status::Forbidden;
-        timeout.start(15000);
-        if (!online) {
-            online = true;
-            emit stateChanged(); // BoardVM supplies the current reminder synchronously
+        if (req.value("X-Board-Role") == "panel") {
+            bool first = !panelUp();
+            panelTimeout.start(15000);
+            if (first) emit stateChanged();
+        } else {
+            timeout.start(15000);
+            if (!online) {
+                online = true;
+                emit stateChanged();
+            }
         }
         ++sent;
         emit countersChanged();
-        return display;
+        return demo && display.value("mode") == "off" ? preview : display;
     });
     server.route("/home/presence", Method::Post, [this](const QHttpServerRequest &req) -> Response {
         if (!authorized(req)) return Status::Forbidden;
-        if (!online) return Status::Conflict;
+        if (!online || req.value("X-Board-Role") == "panel") return Status::Conflict;
         auto p = QJsonDocument::fromJson(req.body()).object();
         int present = p.value("presence").toInt(-1), moving = p.value("moving").toInt(-1);
         if ((present != 0 && present != 1) || (moving != 0 && moving != 1)
@@ -63,6 +92,11 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
         p["present"] = bool(present);
         p["moving"] = bool(moving);
         radarTimeout.start(5000);
+        if (demo && display.value("mode") == "off" && !blueTimeout.isActive()) {
+            if (!present) previewState("off");
+            else if (preview.value("color") != "red")
+                previewState(!moving && p.value("still_s").toInt() >= 15 ? "red" : "green");
+        }
         ++receivedCountValue;
         emit received("home/sensor/presence", p);
         emit countersChanged();
@@ -73,6 +107,15 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
         auto p = QJsonDocument::fromJson(req.body()).object();
         auto id = p.value("occurrence_id").toInteger();
         auto action = p.value("action").toString();
+        if (req.value("X-Board-Role") == "panel") return Status::Forbidden;
+        if (id == -1 && online && demo && display.value("mode") == "off"
+            && preview.value("color") == "red" && preview.value("revision") == p.value("revision")
+            && action == "confirm") {
+            previewState("blue");
+            ++receivedCountValue;
+            emit countersChanged();
+            return Status::Ok;
+        }
         if (!online || id <= 0 || display.value("occurrence_id").toInteger() != id
             || display.value("revision") != p.value("revision")) return Status::Conflict;
         if (action != "confirm" && action != "snooze") return Status::BadRequest;
@@ -87,7 +130,12 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
 void WifiLink::resume()
 {
     if (bound()) return;
-    if (listener.listen(QHostAddress::AnyIPv4, 8080)) {
+#ifdef YIBAN_WIFI_TEST
+    const bool started = listener.listen(QHostAddress::LocalHost, 0);
+#else
+    const bool started = listener.listen(QHostAddress::AnyIPv4, 8080);
+#endif
+    if (started) {
         if (!attached) attached = server.bind(&listener);
         if (!attached) listener.close();
     }
@@ -99,6 +147,7 @@ void WifiLink::resume()
 
 void WifiLink::forget()
 {
+    panelTimeout.stop();
     listener.close();
     info.clear();
     disconnectBoard();
@@ -122,6 +171,7 @@ bool WifiLink::send(const QString &topic, const QJsonObject &p)
     auto current = display;
     current.remove("revision");
     if (current == next) return true;
+    if (demo) setDemo(false);
     display = next;
     display["revision"] = revision();
     expiry.stop();

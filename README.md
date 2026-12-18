@@ -282,7 +282,11 @@ qml 页面 ──调用──▶ ReminderVM / PlanVM / RecordVM / SyncVM / Devic
   （`src/comm/app_settings.cpp`），重启后保持；字号档位仍只在内存里，属 QML 侧状态。
   管理后台改的紧急联系人仍只改内存，等后端 profile 接口。
 - 语音依赖设备 TTS 引擎；`AndroidManifest.xml` 已加 Android 11+ 的 `TTS_SERVICE` 查询声明。
-- 外设板优先使用热点 Wi-Fi。在硬件仓库运行 `python tools/pair_wifi.py --app ../yiban-stage2-hardware`，用 `s3-wifi-phone` 固件。手机工程重新配置 CMake，确认 `Board transport: Wi-Fi HTTP`。使用 Qt HttpServer 监听 8080，在手机上开热点并保持应用前台，管理后台的外设板卡片会显示连接与雷达状态。仅在可信测试网络使用，密钥及固件不应公开。
+- 外设板通过 Wi-Fi 接入。S3 负责雷达和确认键，C3 控制灯板。在硬件仓库运行 `python tools/pair_wifi.py --app ../yiban-stage2-hardware`，按实际目录修改路径。安装 Qt HttpServer，重新配置 CMake，确认输出 `Board transport: Wi-Fi HTTP`。App 使用明文 HTTP 监听 8080，仅限可信测试网络。不要公开配对文件、固件或含密钥的 APK。
+  - 手机热点模式使用 `s3-radar-phone` 和 `c3-panel-phone` 固件。打开 2.4 GHz 热点，保持 App 在前台，在管理后台的外设板卡片查看两块板和雷达的状态。
+  - Android x86_64 模拟器使用 `s3-emulator` 和 `c3-emulator` 固件。两块板指向电脑的局域网地址和 8080 端口，在硬件仓库运行 `python tools/emulator_bridge.py <电脑IP> <S3地址> <C3地址>`，通过 ADB 转发到模拟器。首页可查看双板状态和雷达读数。
+  - 双板在线后可启动联动演示。有人亮绿灯，雷达报告连续静止 15 秒后闪红灯，无人熄灭。红灯时短按 BOOT，蓝灯亮约 1.5 秒后结束演示。演示回执不写入正式提醒，正式提醒优先。
+  - 桌面端安装 Qt HttpServer 后可运行 `ctest -R "wifi_board|device_link" --output-on-failure`。Wi-Fi 测试使用回环地址和临时端口，无需真实配对文件。
   蓝牙备用版用 `-DYIBAN_WIFI_BOARD=OFF` 和硬件 `s3-phone` 固件，在管理后台扫描 `YB-xxxx`。未生成 wifi_pair.h 时也会使用蓝牙。
   手机发送当前提醒，板端短按确认、长按稍后提醒。按键回执需匹配设备名与当前提醒编号。
   已确认和已错过状态仅在当前提醒结束时下发，重连不补发历史。蓝牙实机收发及息屏保活仍需实测。

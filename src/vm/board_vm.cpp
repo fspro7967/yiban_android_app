@@ -157,6 +157,27 @@ bool BoardVM::wifiMode() const
 #endif
 }
 
+bool BoardVM::panelReady() const {
+#ifdef YIBAN_WIFI_BOARD
+    return m_link->panelUp();
+#else
+    return false;
+#endif
+}
+bool BoardVM::demoEnabled() const {
+#ifdef YIBAN_WIFI_BOARD
+    return m_link->demoEnabled();
+#else
+    return false;
+#endif
+}
+void BoardVM::setDemo(bool enabled) {
+#ifdef YIBAN_WIFI_BOARD
+    m_link->setDemo(enabled);
+#else
+    Q_UNUSED(enabled);
+#endif
+}
 bool BoardVM::scanning() const { return m_link->scanning(); }
 QVariantList BoardVM::devices() const { return m_link->devices(); }
 QString BoardVM::linkState() const { return m_link->state(); }
@@ -180,8 +201,8 @@ QString BoardVM::statusText() const
     const QString state = m_link->state();
     const QString name = m_link->deviceName();
     if (wifiMode())
-        return ready() ? QStringLiteral("S3 已连接") :
-            bound() ? QStringLiteral("等待 S3 连接") : QStringLiteral("监听已关闭");
+        return !bound() ? QStringLiteral("监听已关闭") :
+            QStringLiteral("S3 %1 · C3 %2").arg(ready() ? "在线" : "离线", panelReady() ? "在线" : "离线");
     if (state == QStringLiteral("connecting"))
         return QStringLiteral("正在连接 %1…").arg(name);
     if (state == QStringLiteral("discovering"))

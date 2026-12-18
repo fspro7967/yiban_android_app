@@ -33,6 +33,9 @@ class BoardVM : public QObject
     QML_SINGLETON
 
     Q_PROPERTY(bool wifiMode READ wifiMode CONSTANT)
+    Q_PROPERTY(bool panelReady READ panelReady NOTIFY linkChanged)
+    Q_PROPERTY(bool emulatorBuild READ emulatorBuild CONSTANT)
+    Q_PROPERTY(bool demoEnabled READ demoEnabled NOTIFY linkChanged)
     Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged)
     // 本次扫描到的外设板，每项 {id, name, rssi}；rssi 单位 dBm，0 表示没量到。
     // 只列广播里带串口透传服务的 BLE 设备，按信号强弱排。
@@ -65,6 +68,16 @@ public:
     static BoardVM *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 
     bool wifiMode() const;
+    bool panelReady() const;
+    bool emulatorBuild() const {
+#if defined(Q_OS_ANDROID) && defined(Q_PROCESSOR_X86_64) && defined(YIBAN_WIFI_BOARD)
+        return true;
+#else
+        return false;
+#endif
+    }
+    bool demoEnabled() const;
+    Q_INVOKABLE void setDemo(bool enabled);
     bool scanning() const;
     QVariantList devices() const;
     QString linkState() const;

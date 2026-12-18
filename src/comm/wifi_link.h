@@ -5,6 +5,10 @@
 #include <QTcpServer>
 #include <QVariantList>
 
+#ifdef YIBAN_WIFI_TEST
+inline constexpr char BOARD_PAIR_KEY[] = "loopback-test-only";
+#endif
+
 // The phone hosts the hotspot. Only an authenticated display poll brings
 // the board online. No personal reminder title is sent over HTTP.
 class WifiLink : public DeviceLink {
@@ -22,6 +26,12 @@ public:
     int sentCount() const { return sent; }
     int receivedCount() const { return receivedCountValue; }
     bool bound() const { return listener.isListening(); }
+#ifdef YIBAN_WIFI_TEST
+    quint16 testPort() const { return listener.serverPort(); }
+#endif
+    bool panelUp() const { return panelTimeout.isActive(); }
+    bool demoEnabled() const { return demo; }
+    void setDemo(bool enabled);
     bool scanning() const { return false; }
     QVariantList devices() const { return {}; }
     void startScan() { resume(); }
@@ -34,7 +44,10 @@ signals:
 private:
     QHttpServer server;
     QTcpServer listener;
-    QTimer timeout, expiry, radarTimeout;
+    QTimer timeout, expiry, radarTimeout, panelTimeout, blueTimeout;
+    bool demo = false;
+    QJsonObject preview;
+    void previewState(const QString &color);
     bool online = false;
     bool attached = false;
     int sent = 0, receivedCountValue = 0;
