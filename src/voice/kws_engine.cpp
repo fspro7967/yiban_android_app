@@ -128,7 +128,7 @@ bool KwsEngine::init(const QString &modelDir, float threshold)
             missing << name;
     }
     if (!missing.isEmpty()) {
-        const QString detail = QStringLiteral("唤醒词模型缺文件（%1）：%2 %3")
+        const QString detail = QStringLiteral("唤醒词模型缺文件（%1）：%2")
                 .arg(modelDir, missing.join(QStringLiteral(", ")));
         qWarning().noquote() << "kws:" << detail;
         emit errorOccurred(QStringLiteral("kws_model_missing"), detail);
@@ -166,21 +166,27 @@ bool KwsEngine::init(const QString &modelDir, float threshold)
     config.keywords_threshold = threshold;
     config.keywords_file = keywords.constData();
 
-    m_spotter = SherpaOnnxCreateKeywordSpotter(&config);
-    if (!m_spotter) {
+    // 先建局部变量，成功后再持锁赋值给成员：后台线程写 m_spotter、主线程
+    // stopListening() 读它，不加锁是数据竞争（审计 PR #18 C-1）。
+    const SherpaOnnxKeywordSpotter *spotter = SherpaOnnxCreateKeywordSpotter(&config);
+    if (!spotter) {
         const QString detail = QStringLiteral("唤醒词模型加载失败: %1").arg(modelDir);
         qWarning().noquote() << "kws:" << detail;
         emit errorOccurred(QStringLiteral("kws_init_failed"), detail);
         return false;
     }
-    m_stream = SherpaOnnxCreateKeywordStream(m_spotter);
-    if (!m_stream) {
-        SherpaOnnxDestroyKeywordSpotter(m_spotter);
-        m_spotter = nullptr;
+    const SherpaOnnxOnlineStream *stream = SherpaOnnxCreateKeywordStream(spotter);
+    if (!stream) {
+        SherpaOnnxDestroyKeywordSpotter(spotter);
         const QString detail = QStringLiteral("唤醒词流创建失败");
         qWarning().noquote() << "kws:" << detail;
         emit errorOccurred(QStringLiteral("kws_stream_failed"), detail);
         return false;
+    }
+    {
+        QMutexLocker lock(&g_mutex);
+        m_spotter = spotter;
+        m_stream = stream;
     }
 
     qInfo().noquote() << "kws: 模型已加载" << modelDir << "threshold=" << threshold;
@@ -207,7 +213,10 @@ void KwsEngine::initAsync()
         watcher->deleteLater();
         m_initializing = false;
         if (!watcher->result()) {
-            // init 里已经 emit 过具体错误；这里只刷新一次可用性
+            // init / 资产提取失败的具体原因已在后台 emit 过 errorOccurred；
+            // 这里再发一条通用的，保证 VoiceVM 一定能收到"准备失败"（审计 B-8）。
+            emit errorOccurred(QStringLiteral("kws_prepare_failed"),
+                               QStringLiteral("唤醒词准备失败，可以关掉开关再打开重试"));
             emit readyChanged();
             return;
         }
@@ -236,24 +245,39 @@ void KwsEngine::initAsync()
 #endif
 }
 
+void KwsEngine::prepare()
+{
+    // 用户打开开关时才真正加载（审计 PR #18 B-2）
+    initAsync();
+}
+
+bool KwsEngine::preparing() const
+{
+    return m_initializing;
+}
+
 bool KwsEngine::available() const
 {
     return m_ready;
 }
 
-void KwsEngine::startListening()
+bool KwsEngine::startListening()
 {
-    if (!m_ready || m_listening)
-        return;
+    if (!m_ready)
+        return false;      // 还没准备好：不当成"在听"（审计 A-2）
+    if (m_listening)
+        return true;
+
     // 真正开麦：AudioRecord 在 Java 侧，由 Platform 层统一切过去（没有权限/被占用返回 false）
     if (!Platform::startAudioCapture()) {
         qWarning().noquote() << "kws: 麦克风打不开（无权限或被占用）";
         emit errorOccurred(QStringLiteral("mic_unavailable"),
                            QStringLiteral("麦克风打不开，唤醒词暂时听不到"));
-        return;
+        return false;
     }
     m_listening = true;
     qInfo().noquote() << "kws: 开始监听";
+    return true;
 }
 
 void KwsEngine::stopListening()
@@ -263,6 +287,8 @@ void KwsEngine::stopListening()
         m_listening = false;
         qInfo().noquote() << "kws: 停止监听";
     }
+    if (!m_ready)
+        return;            // 未就绪时别碰句柄（审计 C-1）
 #if defined(Q_OS_ANDROID)
     QMutexLocker lock(&g_mutex);
     if (m_spotter && m_stream)

@@ -19,17 +19,19 @@ class VoiceEngine;
 //   * 呼救词不走 agent：识别到直接发 sosWordHeard，由 SOS 流程接管（ADR-0001）。
 //
 // 引擎是可替换的：
-//   * 默认 NullEngine —— 没接语音后端时 state 一直是 "unavailable"，不会崩溃；
-//   * 真引擎（sherpa-onnx 的 KWS + 流式 ASR）落地后，在 voice_engine.cpp 里注册即可，
-//     本类不用改。这样 F1 可以先用 QML 假数据把界面接出来。
+//   * Android 上是 KwsEngine（sherpa-onnx KWS，只在用户打开开关时后台加载）；
+//   * 桌面 / 没有语音后端时是 NullEngine，state 一直是 "unavailable"，不会崩溃；
+//   * 真引擎在 voice_engine.cpp 的工厂里注册，本类不用改。
 class VoiceVM : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
 
-    // idle / listening（待机听唤醒词）/ thinking（已唤醒，正在听一句话）
+    // idle / listening（待机听唤醒词）/ thinking（已唤醒）
     // / speaking（正在播报）/ off（用户关了语音）/ unavailable（没有语音后端）
+    // / preparing（正在后台加载唤醒词模型）/ no_mic（没有麦克风权限或麦克风被占用）
+    // / paused（临时让出麦克风：提醒页语音确认等）
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
     Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
     Q_PROPERTY(bool available READ available NOTIFY stateChanged)
@@ -65,6 +67,13 @@ public:
     // 开始/停止待机监听。enabled=false 或引擎不可用时是空操作。
     Q_INVOKABLE void startListening();
     Q_INVOKABLE void stopListening();
+
+    // 授权回来后重试开麦（DeviceVM::refreshPermissions 发现麦克风从无到有时调；审计 A-2）
+    Q_INVOKABLE void retryListening();
+
+    // 临时让出麦克风：提醒页"说话确认"、呼救页期间先暂停 KWS 采集，结束后 resume（审计 A-4）
+    Q_INVOKABLE void pauseListening();
+    Q_INVOKABLE void resumeListening();
 
     // **唯一出声入口**：清洗（去符号、控长度、数字口语化）→ 交给播报器。
     // tag 只用于日志/埋点（reminder / care / agent / sos）。
@@ -120,4 +129,5 @@ private:
     int m_idleTimeoutSec = 8;
     bool m_pauseWhileSpeaking = true;
     bool m_speaking = false;
+    bool m_paused = false;   // 临时让出麦克风（提醒页语音确认 / 将来的 listenUtterance）
 };

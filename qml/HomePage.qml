@@ -64,6 +64,18 @@ Item {
     readonly property int missingPermissions: Qt.platform.os === "android"
         ? Fmt.missingPermissions(DeviceVM.permissionDiagnostics) : 0
 
+    // 只缺麦克风、且用户开了「叫一声就应」时，提示要说清是喊醒听不到（审计 B-9）
+    readonly property bool onlyMicMissing: {
+        if (page.missingPermissions !== 1 || !VoiceVM.enabled)
+            return false
+        var list = DeviceVM.permissionDiagnostics
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i].key === "microphone")
+                return list[i].granted !== true
+        }
+        return false
+    }
+
     // 首页顶部的小胶囊：图标 + 一句话。clickable 时是按钮（触控区往外扩到够大）。
     component StatusPill: Rectangle {
         id: pill
@@ -291,7 +303,9 @@ Item {
                     width: body.width
                     visible: page.missingPermissions > 0
                     theme: page.theme
-                    message: "有 " + page.missingPermissions + " 项权限没开，提醒可能不响"
+                    message: page.onlyMicMissing
+                        ? "麦克风没开，喊「小伴小伴」听不到"
+                        : "有 " + page.missingPermissions + " 项权限没开，提醒可能不响"
                     actionText: "去检查"
                     onActionClicked: page.openPage("permissions")
                 }

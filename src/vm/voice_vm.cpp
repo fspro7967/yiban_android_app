@@ -1,5 +1,6 @@
 #include "voice_vm.h"
 
+#include "platform.h"
 #include "voice/kws_logic.h"
 #include "voice/voice_engine.h"
 
@@ -38,6 +39,10 @@ VoiceVM::VoiceVM(QObject *parent)
         handleUtterance(text);
     });
     connect(m_engine, &VoiceEngine::sosWordDetected, this, [this](const QString &word) {
+        // 关掉开关后，队列里迟到的命中不能再呼救（审计 B-5）。
+        // 注意不能判断 m_listening——播报期间暂停了采集，排队的真实呼救会丢。
+        if (!m_enabled)
+            return;
         // 呼救不走 agent：先应一声，再交给 SOS
         say(QStringLiteral("我在，马上联系家人。"), QStringLiteral("sos"));
         emit sosWordHeard(word);
@@ -60,6 +65,9 @@ VoiceVM::VoiceVM(QObject *parent)
         m_state = QStringLiteral("unavailable");
     else
         m_state = m_enabled ? QStringLiteral("idle") : QStringLiteral("off");
+    // 上次已经打开过开关：启动时就在后台加载模型（否则要等用户重新点一次）
+    if (m_enabled && m_engine && !m_engine->available())
+        m_engine->prepare();
 }
 
 VoiceVM::~VoiceVM() = default;
@@ -105,6 +113,17 @@ void VoiceVM::setEnabled(bool enabled)
         return;
     m_enabled = enabled;
     QSettings().setValue(QStringLiteral("voice/listenEnabled"), enabled);
+    if (enabled) {
+        // 打开开关时先申请麦克风权限（没有结果回调；授权回来后由
+        // DeviceVM::refreshPermissions 调 retryListening，审计 A-2）。
+        if (Platform::isAndroid()
+                && !Platform::hasPermission(Platform::Permission::Microphone)) {
+            Platform::requestPermission(Platform::Permission::Microphone);
+        }
+        // 按需加载唤醒词模型：只在用户真正打开开关时才提取/加载（审计 B-2）。
+        if (m_engine && !m_engine->available())
+            m_engine->prepare();
+    }
     emit enabledChanged();
     syncEngineState();
 }
@@ -133,7 +152,15 @@ void VoiceVM::startListening()
         setState(available() ? QStringLiteral("off") : QStringLiteral("unavailable"));
         return;
     }
-    m_engine->startListening();
+    if (m_paused) {
+        setState(QStringLiteral("paused"));
+        return;
+    }
+    if (!m_engine->startListening()) {
+        // 没权限 / 麦克风被占用：进入 no_mic，授权后由 retryListening 重试（审计 A-2）
+        setState(QStringLiteral("no_mic"));
+        return;
+    }
     setState(QStringLiteral("listening"));
 }
 
@@ -144,6 +171,29 @@ void VoiceVM::stopListening()
     m_idleTimer->stop();
     setState(available() ? (m_enabled ? QStringLiteral("idle") : QStringLiteral("off"))
                          : QStringLiteral("unavailable"));
+}
+
+void VoiceVM::retryListening()
+{
+    syncEngineState();
+}
+
+void VoiceVM::pauseListening()
+{
+    m_paused = true;
+    if (m_engine)
+        m_engine->stopListening();
+    m_idleTimer->stop();
+    if (m_state == QLatin1String("listening"))
+        setState(QStringLiteral("paused"));
+}
+
+void VoiceVM::resumeListening()
+{
+    if (!m_paused)
+        return;
+    m_paused = false;
+    syncEngineState();
 }
 
 void VoiceVM::say(const QString &text, const QString &tag)
@@ -178,7 +228,9 @@ void VoiceVM::handleWakeWord(const QString &word)
     setState(QStringLiteral("thinking"));
     restartIdleTimer();
     // manual 前缀：唤醒是老人主动喊的，夜间安静和 20 秒去重都不该拦（见 DeviceVM::doSpeak）
-    say(QStringLiteral("我在，您说。"), QStringLiteral("manual-wake"));
+    // 唤醒后"听一句"还没接（listenUtterance，下一批）。现在只说"我在"，
+    // 不要说"您说"——说了却听不到，审计 B-1。
+    say(QStringLiteral("我在"), QStringLiteral("manual-wake"));
 }
 
 void VoiceVM::handleUtterance(const QString &text)
@@ -243,7 +295,9 @@ void VoiceVM::syncEngineState()
         return;
     if (!available()) {
         m_idleTimer->stop();
-        setState(QStringLiteral("unavailable"));
+        // 模型正在后台加载 / 加载失败要分得开（审计 A-2、B-2）
+        setState(m_enabled && m_engine->preparing() ? QStringLiteral("preparing")
+                                                     : QStringLiteral("unavailable"));
         return;
     }
     if (!m_enabled) {
@@ -256,13 +310,19 @@ void VoiceVM::syncEngineState()
         setState(QStringLiteral("speaking"));
         return;
     }
-    if (m_state == QLatin1String("thinking")) {
-        m_engine->startListening();
-        setState(QStringLiteral("listening"));
+    if (m_paused) {
+        m_idleTimer->stop();
+        m_engine->stopListening();
+        setState(QStringLiteral("paused"));
         return;
     }
+    if (m_state == QLatin1String("thinking"))
+        setState(QStringLiteral("listening"));
     if (m_state != QLatin1String("listening")) {
-        m_engine->startListening();
+        if (!m_engine->startListening()) {
+            setState(QStringLiteral("no_mic"));
+            return;
+        }
     }
     setState(QStringLiteral("listening"));
 }

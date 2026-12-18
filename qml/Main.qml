@@ -241,6 +241,13 @@ ApplicationWindow {
         objectName: "callScreen"
         anchors.fill: parent
         theme: window.theme
+        // 呼救页打开期间让出麦克风，不让唤醒词采集和倒计时/拨号抢（审计 PR #18 A-1）
+        onActiveChanged: {
+            if (active)
+                VoiceVM.pauseListening()
+            else
+                VoiceVM.resumeListening()
+        }
     }
 
     // 底部撤销条：5 秒内可撤销确认/记录/删除；连续操作时由下往上叠放，每条各自可撤销。
@@ -339,6 +346,8 @@ ApplicationWindow {
         function onDemoModeChanged() { Undo.clear() }
         function onToast(text) { toast.show(text) }
         function onCommandRejected(code, message) { toast.show(message) }
+        // 语音命中呼救词：走和按钮同一条入口（联系人检查 + 5 秒可取消倒计时）
+        function onVoiceSosRequested(word) { window.startSos() }
     }
 
     Connections {

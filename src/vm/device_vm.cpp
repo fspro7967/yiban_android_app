@@ -23,6 +23,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocale>
+#include <QMetaObject>
 #include <QRegularExpression>
 #include <QTextToSpeech>
 #include <QTime>
@@ -164,9 +165,19 @@ DeviceVM::DeviceVM(QObject *parent)
             });
     connect(VoiceVM::instance(), &VoiceVM::speechCancelled,
             this, &DeviceVM::stopSpeaking);
+    // 语音后端准备失败 / 麦克风打不开：写操作日志，同一个错误只弹一次提示（审计 B-8）。
+    connect(VoiceVM::instance(), &VoiceVM::failed, this,
+            [this](const QString &code, const QString &message) {
+                AppCore::instance()->logOperation(QStringLiteral("语音"), message);
+                if (m_lastVoiceFailure == code)
+                    return;
+                m_lastVoiceFailure = code;
+                emit toast(message);
+            });
     // 播报结束（m_speakTimer 估算时长后复位 speaking）同步告诉 VoiceVM，恢复监听状态。
+    // 不再用 state() == "speaking" 判断：播报中关掉开关时状态会先变，播完就再也不复位（审计 B-4）。
     connect(this, &DeviceVM::audioChanged, this, [this] {
-        if (!m_speaking && VoiceVM::instance()->state() == QLatin1String("speaking"))
+        if (!m_speaking)
             VoiceVM::instance()->handleSpeechFinished();
     });
 
@@ -200,12 +211,13 @@ DeviceVM::DeviceVM(QObject *parent)
                 VoiceVM::instance()->say(message, QStringLiteral("assistant"));
             });
 
-    // W3 / ADR-0001：呼救词本地命中后直连 SOS，不经过 agent、不经过二次确认。
-    // 原来这个信号没有任何 connect——"呼救词→SOS"实际是断的，属安全事故级缺口。
+    // W3 / ADR-0001：呼救词本地命中 → 走和按钮同一条呼救入口（Main.qml 的 startSos()，
+    // 它有联系人检查 + 5 秒可取消倒计时），不再直接 sos(1)（审计 PR #18 A-1）。
+    // 注：PR #18 期间呼救词暂时从 keywords.txt 拿掉，等确认/冷却流程验过后再加回来。
     connect(VoiceVM::instance(), &VoiceVM::sosWordHeard, this, [this](const QString &word) {
         AppCore::instance()->logOperation(
-            QStringLiteral("呼救"), QStringLiteral("识别到呼救词「%1」，触发 SOS").arg(word));
-        sos(1);
+            QStringLiteral("呼救"), QStringLiteral("识别到呼救词「%1」，进入呼救倒计时").arg(word));
+        emit voiceSosRequested(word);
     });
 
     // 陪伴记录上云：对话由上面两根线攒进 AppCore，SyncVM 防抖上传、成功后清空。
@@ -287,9 +299,18 @@ void DeviceVM::refreshPermissions()
         return;
     m_permissionCache = current;
     m_permissionDiagnostics = diagnostics;
+
+    // AG2：麦克风从"没授权"变成"已授权"时，让 VoiceVM 重试开麦（审计 PR #18 A-2）。
+    // 系统申请权限没有结果回调，这里是最可靠的发现点。
+    const bool micGranted = Platform::hasPermission(Platform::Permission::Microphone);
+    const bool justGranted = micGranted && !m_micGranted;
+    m_micGranted = micGranted;
+
     emit permissionChanged();
     // B2-9：麦克风权限变化会改变 voiceAvailable，通知 QML 重算绑定。
     emit voiceChanged();
+    if (justGranted && VoiceVM::instance()->enabled())
+        QMetaObject::invokeMethod(VoiceVM::instance(), "retryListening", Qt::QueuedConnection);
 }
 
 void DeviceVM::refreshToken()
@@ -768,9 +789,22 @@ void DeviceVM::unpair()
 
 // ---------------------------------------------------------------- 语音
 
+namespace {
+// AG2：用户主动触发的应答（唤醒"我在"、呼救、助手回复）不受"语音播报"开关限制。
+// 关掉播报只应该管到点自动提醒，否则喊醒没声音，用户以为坏了（审计 PR #18 A-3）。
+bool isInteractiveTag(const QString &tag)
+{
+    return tag.startsWith(QStringLiteral("manual"))
+            || tag.startsWith(QStringLiteral("sos"))
+            || tag.startsWith(QStringLiteral("assistant"));
+}
+} // namespace
+
 void DeviceVM::speak(const QString &text, const QString &tag)
 {
-    if (text.trimmed().isEmpty() || !m_voiceEnabled)
+    if (text.trimmed().isEmpty())
+        return;
+    if (!m_voiceEnabled && !isInteractiveTag(tag))
         return;
     // AG2 第二阶段：统一出声出口。夜间安静 / 重复抑制的判定留在这里，
     // 风格清洗和"播报时不监听"在 VoiceVM.say() 里做一次。
@@ -779,11 +813,14 @@ void DeviceVM::speak(const QString &text, const QString &tag)
 
 void DeviceVM::doSpeak(const QString &text, const QString &tag)
 {
-    if (text.trimmed().isEmpty() || !m_voiceEnabled)
+    if (text.trimmed().isEmpty())
+        return;
+    if (!m_voiceEnabled && !isInteractiveTag(tag))
         return;
 
     const bool manual = tag.startsWith(QStringLiteral("manual"));
     const bool emergency = tag.startsWith(QStringLiteral("sos"));
+    const bool assistant = tag.startsWith(QStringLiteral("assistant"));
     // 夜间安静只拦"到点自动播报"：用户主动点的和呼救播报必须出声，
     // 否则半夜发病按呼救反而没声音，这是安全事故。
     if (nightQuietNow() && !manual && !emergency)
@@ -791,8 +828,9 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
 
     if (Platform::isAndroid()) {
         // 闹钟服务已经念过这句了（全屏界面被顶起来时 QML 会再调一次 speak），
-        // 20 秒内不重复，否则同一句话连念两遍像卡带。用户主动点的和呼救播报不受限制。
-        if (!manual && !emergency && Platform::wasSpokenRecently(20000))
+        // 20 秒内不重复，否则同一句话连念两遍像卡带。用户主动点的、呼救播报和
+        // 助手回复不受限制（审计 A-3：连续喊两次"小伴小伴"，第二次不能被拦）。
+        if (!manual && !emergency && !assistant && Platform::wasSpokenRecently(20000))
             return;
         if (!Platform::canSpeak()) {
             emit commandRejected(QStringLiteral("audio_unavailable"),
@@ -856,11 +894,20 @@ void DeviceVM::startVoiceConfirm(qint64 occurrenceId)
         return;
     }
 
+    // AG2：先暂停 KWS 采集，再停播报，再启动系统识别——否则两边抢麦克风，
+    // 谁被静音取决于 ROM（审计 PR #18 A-4）。
+    VoiceVM::instance()->pauseListening();
     // 录音时把正在念的播报停掉，否则识别到的是 TTS 自己的声音。
     stopSpeaking();
     m_voiceListening = true;
     emit voiceListeningChanged();
     Platform::startVoiceListening();
+    // Platform::startVoiceListening() 在 context 无效时会直接返回、没有任何回调，
+    // 这里加个兜底，避免 VoiceVM 一直停在 paused。
+    QTimer::singleShot(4000, this, [this] {
+        if (m_voiceListening)
+            stopVoiceConfirm();
+    });
 }
 
 void DeviceVM::stopVoiceConfirm()
@@ -870,10 +917,14 @@ void DeviceVM::stopVoiceConfirm()
     Platform::stopVoiceListening();
     m_voiceListening = false;
     emit voiceListeningChanged();
+    VoiceVM::instance()->resumeListening();
 }
 
 void DeviceVM::onVoiceResult(const QString &text)
 {
+    // 无论哪个分支返回，麦克风都要还给 KWS（审计 A-4：恢复放在最开头）。
+    VoiceVM::instance()->resumeListening();
+
     if (m_voiceListening) {
         m_voiceListening = false;
         emit voiceListeningChanged();

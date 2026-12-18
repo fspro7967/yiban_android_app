@@ -204,14 +204,22 @@ Item {
                         }
 
                         // AG2 · S4：常开麦克风的唤醒词监听。默认关闭，打开要明确同意；
-                        // 打开后会一直在本机听「小伴小伴」，声音不上传（VoiceVM 里有隐私说明）。
+                        // 打开后会一直在本机听「小伴小伴」，声音不上传（见下面弹窗的告知）。
                         ToggleRow {
                             width: parent.width
                             theme: page.theme
                             title: "叫一声就应"
-                            subtitle: VoiceVM.enabled
-                                ? "正在本机听「小伴小伴」，声音不上传"
-                                : "打开后说「小伴小伴」就能叫醒它（声音只在本机识别）"
+                            subtitle: {
+                                if (!VoiceVM.enabled)
+                                    return "打开后说「小伴小伴」就能叫醒它（声音只在本机识别）"
+                                if (VoiceVM.state === "preparing")
+                                    return "正在准备唤醒词，稍等一下…"
+                                if (VoiceVM.state === "no_mic")
+                                    return "还没允许使用麦克风，需要先授权才能听"
+                                if (!VoiceVM.available)
+                                    return "唤醒词暂时不可用，可以关掉再打开重试"
+                                return "正在本机听「小伴小伴」，声音不上传"
+                            }
                             checked: VoiceVM.enabled
                             onToggled: function (value) {
                                 if (value)
@@ -559,13 +567,15 @@ Item {
         onAccepted: page.callCaregiver()
     }
 
-    // AG2 · S4：常开麦克风的第一次开启告知（审计 P1-4）
+    // AG2 · S4：常开麦克风的第一次开启告知（审计 PR #18 A-6）
     ConfirmDialog {
         id: listenDialog
         theme: page.theme
         title: "开启「叫一声就应」"
-        message: "开启后会一直在本机用麦克风听「小伴小伴」，这样您喊一声它就会答应。\n\n"
-            + "声音只在手机本地识别，不会上传；会比以前多耗一些电。\n"
+        message: "开启后会一直在本机用麦克风听「小伴小伴」，喊一声它会应一句「我在」。\n\n"
+            + "声音只在手机本地识别，不会上传；会比以前多耗一些电。\n\n"
+            + "目前喊醒后还不会对话，呼救词也暂未启用——紧急时请按首页下方的呼救键。"
+            + "只有屏幕亮着、停在颐伴里才听得到，灭屏或切到别处不保证。\n"
             + "随时可以在这里关掉。"
         confirmText: "开启"
         cancelText: "先不开"

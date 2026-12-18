@@ -5,11 +5,11 @@
 
 // 语音后端接口（AG2）：只负责"把声音变成结果"，不判业务。
 //
-// 落地顺序：
-//   1. 现在：NullEngine —— available() 返回 false，VoiceVM 的状态是 unavailable，
-//      界面照常能画，只是按钮点了没反应（F1 可以先用假数据接界面）；
-//   2. 之后：SherpaEngine —— 接 sherpa-onnx 的 KWS + 流式 ASR。引擎只需要在合适的
-//      时机发下面这几个信号，VoiceVM 不用改。
+// 落地状态：
+//   * Android：KwsEngine（sherpa-onnx KeywordSpotter，只在用户打开开关时后台加载）；
+//   * 桌面 / 没有语音后端：NullEngine —— available() 一直 false，VoiceVM 的状态是
+//     unavailable，界面照常能画；
+//   * 整句识别（唤醒后听一句）还没接，将来在同一层加 listenUtterance。
 //
 // 为什么单独抽一层：KWS/ASR 要跑在安卓上、要处理麦克风权限和前台服务，而 VoiceVM
 // 要的是"唤醒词出来了吗""这句话是什么"。把两者隔开，桌面构建和单测都不需要模型。
@@ -25,8 +25,16 @@ public:
     virtual bool available() const;
     virtual QString wakeWord() const;
 
-    // 开始/停止待机监听（只听唤醒词和呼救词，不做整句识别）
-    virtual void startListening();
+    // 按需加载（审计 PR #18 B-2）：默认关闭时不要白加载模型；打开开关时再调。
+    // 加载完成（或失败）后发 readyChanged。桌面 NullEngine 是空操作。
+    virtual void prepare();
+    // 是否正在后台加载模型（VoiceVM 据此显示"准备中"）
+    virtual bool preparing() const;
+
+    // 开始/停止待机监听（只听唤醒词和呼救词，不做整句识别）。
+    // startListening 返回是否真的开起来了：没有麦克风权限 / 被占用 / 未就绪都是 false，
+    // 调用方据此进入"no_mic"状态而不是假装在听（审计 PR #18 A-2）。
+    virtual bool startListening();
     virtual void stopListening();
 
 signals:

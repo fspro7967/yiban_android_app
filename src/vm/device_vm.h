@@ -152,6 +152,9 @@ signals:
     void demoModeChanged();
     void testingConnectionChanged();
     void sosTriggered(int level);
+    // 语音命中呼救词：交给 Main.qml 的 window.startSos()（有联系人检查 + 5 秒可取消倒计时），
+    // 不直接 sos(1)。审计 PR #18 A-1。
+    void voiceSosRequested(const QString &word);
     void commandRejected(const QString &code, const QString &message);
     void toast(const QString &text);
 
@@ -202,6 +205,8 @@ private:
     bool m_speaking = false;
     qint64 m_voiceOccurrenceId = 0;  // B2-9：这次语音确认针对的提醒
     bool m_voiceListening = false;
+    bool m_micGranted = false;        // 上一次刷新时的麦克风权限（从无到有时让 VoiceVM 重试开麦）
+    QString m_lastVoiceFailure;       // 上次提示过的语音错误码（同错只弹一次）
     QString m_role = QStringLiteral("elder");
     QString m_serverUrl = QStringLiteral("http://101.245.109.50:8000/v1");
     bool m_networkInfoReady = false; // 系统联网状态后端是否加载成功

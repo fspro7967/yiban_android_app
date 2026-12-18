@@ -23,8 +23,18 @@ QString VoiceEngine::wakeWord() const
     return QStringLiteral("小伴小伴");
 }
 
-void VoiceEngine::startListening()
+void VoiceEngine::prepare()
 {
+}
+
+bool VoiceEngine::preparing() const
+{
+    return false;
+}
+
+bool VoiceEngine::startListening()
+{
+    return false;
 }
 
 void VoiceEngine::stopListening()
@@ -47,11 +57,9 @@ public:
 VoiceEngine *createVoiceEngine(QObject *parent)
 {
 #if defined(Q_OS_ANDROID)
-    // 模型提取 + ONNX 加载放后台线程（assets 是 4.5 MB，主线程同步解压会卡界面）。
-    // initAsync 完成后回主线程置 ready 并发 readyChanged，VoiceVM 据此刷新 state。
-    auto *kws = new KwsEngine(parent);
-    kws->initAsync();
-    return kws;
+    // 模型按需加载（审计 PR #18 B-2）：开关默认关闭，不在启动时就提取/加载 4.7 MB 模型。
+    // VoiceVM 在用户打开开关时调 prepare()。
+    return new KwsEngine(parent);
 #else
     return new NullEngine(parent);
 #endif

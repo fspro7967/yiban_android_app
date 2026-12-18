@@ -478,6 +478,15 @@ public final class YibanPlatform {
      * 意图判定交给 C++ 的 VoiceIntent，这里不碰业务。
      */
     public static synchronized void startListening(Context ctx) {
+        // SpeechRecognizer 只能在主线程创建/启动（Android 主线程检查）。Qt 侧如果不是从
+        // Android 主线程调过来，会抛异常并被下面的 catch 吞掉，表现为"永远没结果"。
+        // 审计 PR #18 §5：先保险兜到主线程，再走原逻辑。
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            final Context appCtx = ctx;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(
+                    () -> startListening(appCtx));
+            return;
+        }
         if (ctx == null || !canListen(ctx)) {
             // 静默回传空串：C++ 侧判定为 Unknown，只提示"没听清"，不动作。
             fireVoiceResult("");

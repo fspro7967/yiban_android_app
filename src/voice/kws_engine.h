@@ -28,11 +28,14 @@ public:
     bool init(const QString &modelDir, float threshold = 0.10f);
 
     // 后台提取 assets + 加载模型；完成后在主线程置 ready 并 emit readyChanged()。
-    // VoiceVM 构造函数里调，不能阻塞 UI（和 AlarmTtsRenderer 同一套写法）。
+    // 由 VoiceVM 在用户打开开关时调用（审计 PR #18 B-2），不在启动时跑。
     void initAsync();
 
+    void prepare() override;
+    bool preparing() const override;
+
     bool available() const override;
-    void startListening() override;
+    bool startListening() override;
     void stopListening() override;
 
     // 外部（JNI）喂 16 kHz 单声道 PCM16。调用方必须持有全局锁（见 kws_engine.cpp）。

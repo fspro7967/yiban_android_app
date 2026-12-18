@@ -2,6 +2,9 @@
 
 #include "kws_logic.h"
 
+#include <QFile>
+#include <QSet>
+
 // AG2 · S4：唤醒词/呼救词的纯逻辑（不依赖 sherpa / Android / 麦克风）。
 // 锁的是"哪句话该进 SOS"这条安全边界：必须精确匹配，宁可不动作也不能误动作。
 class TestKws : public QObject
@@ -14,6 +17,7 @@ private slots:
     void containsSosWordInSentence();
     void parseKeywordsDisplayWords();
     void parseKeywordsIgnoresCommentsAndBlanks();
+    void assetsKeywordsAndTokensConsistent();
 };
 
 void TestKws::sosWordsHit()
@@ -61,6 +65,56 @@ void TestKws::parseKeywordsIgnoresCommentsAndBlanks()
         "没有 at 的一行\n");
     const QStringList words = KwsLogic::displayWordsFromKeywords(content);
     QCOMPARE(words, QStringList({QStringLiteral("小伴小伴")}));
+}
+
+// 真实的 assets 词表与 tokens 要对得上（审计 PR #18 B-11）：
+// 词表是 text2token 生成的，token 拼错时 sherpa 不报错、只是永远不命中。
+void TestKws::assetsKeywordsAndTokensConsistent()
+{
+    const QString kwPath = QFINDTESTDATA(
+            "../android/assets/models/kws-zipformer-wenetspeech-3.3M/keywords.txt");
+    const QString tokPath = QFINDTESTDATA(
+            "../android/assets/models/kws-zipformer-wenetspeech-3.3M/tokens.txt");
+    QVERIFY2(!kwPath.isEmpty(), "找不到 assets 里的 keywords.txt");
+    QVERIFY2(!tokPath.isEmpty(), "找不到 assets 里的 tokens.txt");
+
+    QFile fk(kwPath);
+    QFile ft(tokPath);
+    QVERIFY(fk.open(QIODevice::ReadOnly));
+    QVERIFY(ft.open(QIODevice::ReadOnly));
+    const QString kw = QString::fromUtf8(fk.readAll());
+    const QString tokensText = QString::fromUtf8(ft.readAll());
+
+    QSet<QString> tokens;
+    for (const QString &line : tokensText.split(QLatin1Char('\n'))) {
+        const QString first = line.split(QLatin1Char(' ')).value(0).trimmed();
+        if (!first.isEmpty())
+            tokens.insert(first);
+    }
+
+    const QStringList words = KwsLogic::displayWordsFromKeywords(kw);
+    QVERIFY2(words.contains(QStringLiteral("小伴小伴")), "assets 的 keywords.txt 里没有唤醒词");
+    // 呼救词暂时不放进 assets：确认/冷却流程做好之前，命中会直接拨号发短信（PR #18 A-1）
+    for (const QString &w : KwsLogic::sosWords())
+        QVERIFY2(!words.contains(w),
+                 qPrintable(QStringLiteral("assets 里不该有呼救词: ") + w));
+
+    // 每行 @ 前面的拼音 token 都要在 tokens.txt 里
+    for (const QString &raw : kw.split(QLatin1Char('\n'))) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        const int at = line.lastIndexOf(QLatin1Char('@'));
+        QVERIFY2(at > 0, "keywords.txt 行缺少 @显示词");
+        const QStringList parts = line.left(at).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        QVERIFY2(!parts.isEmpty(), "keywords.txt 行缺少拼音 token");
+        for (const QString &p : parts) {
+            if (p.startsWith(QLatin1Char(':')) || p.startsWith(QLatin1Char('#')))
+                continue;
+            QVERIFY2(tokens.contains(p),
+                     qPrintable(QStringLiteral("token 不在 tokens.txt: ") + p));
+        }
+    }
 }
 
 QTEST_MAIN(TestKws)

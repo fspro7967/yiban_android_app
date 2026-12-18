@@ -76,7 +76,11 @@ python selftest.py
 | 合成 | vits-zh-ll | 116 MB | `csukuangfj/sherpa-onnx-vits-zh-ll` |
 | 唤醒词 | kws-zipformer-wenetspeech-3.3M (mobile) | 15 MB | sherpa-onnx `kws-models` release |
 
-**都不进 git。** 仓库里只放 `download_models.py`。
+**这三个模型（Python 原型用的）不进 git。** 仓库里只放 `download_models.py`。
+
+> 实际进 APK 的只有唤醒词那一套（`android/assets/models/kws-zipformer-wenetspeech-3.3M/`，
+> 约 4.5 MB，PR #18 已提交）；识别/合成模型在 App 里用的是别的实现
+> （`SpeechSynthesizer` / 系统识别），不经过本目录。
 
 ## ⚠️ 打包进 APK 是个必须现在决定的问题
 
