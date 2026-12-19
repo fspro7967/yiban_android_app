@@ -6,6 +6,8 @@
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
+class QTimer;
+
 class MsgSender;
 class QJSEngine;
 class QQmlEngine;
@@ -44,6 +46,10 @@ class AssistantVM : public QObject
     Q_PROPERTY(bool crisisPending READ crisisPending NOTIFY crisisPendingChanged)
     // 累计真正发给大模型的请求数（只增）。危机话必须为 0，单测据此验证 ADR-0001。
     Q_PROPERTY(int sentRequestCount READ sentRequestCount NOTIFY sentRequestCountChanged)
+    // W1-5：正在等老人确认建计划提案。QML 据此显示大字确认卡并开始播报。
+    Q_PROPERTY(bool confirmPending READ confirmPending NOTIFY confirmPendingChanged)
+    // W1-5：当前待确认的提案（含 confirmText），点确认前绝不写库。
+    Q_PROPERTY(QVariantMap pendingPlan READ pendingPlan NOTIFY pendingPlanChanged)
 
 public:
     // C++ 侧与 QML 用的是同一个对象。
@@ -62,6 +68,8 @@ public:
     QVariantList memory() const { return m_memory; }
     bool crisisPending() const { return m_crisisPending; }
     int sentRequestCount() const { return m_sentRequestCount; }
+    bool confirmPending() const { return m_confirmPending; }
+    QVariantMap pendingPlan() const { return m_pendingPlan; }
 
     // 保存并持久化；缺项或地址不是 http(s) 时返回 false 并发 commandRejected(bad_ai_config)。
     Q_INVOKABLE bool saveApiConfig(const QString &baseUrl, const QString &apiKey,
@@ -76,6 +84,14 @@ public:
     // W2-1：文字入口在建计划之前先判危机，避免"我摔倒了…叫我女儿八点过来"
     // 这类带时间的危机话被当成建计划（评审 P0-7）。命中应由 ask() 走呼救流程。
     Q_INVOKABLE bool isCrisisText(const QString &text) const;
+
+    // W1-5：把一句话解析成建计划提案并进入确认态。点确认前绝不写库。
+    // 返回提案 map（与 parsePlanIntent 相同）；ok=false 时不会进入确认态。
+    Q_INVOKABLE QVariantMap proposePlan(const QString &text);
+    // W1-5：确认执行——写库恰好一次并清掉确认态；重复调用无效（防连点）。
+    Q_INVOKABLE void confirmPlan();
+    // W1-5：取消——清掉确认态、数据不变，发 planCancelled("好的，那就不改了")。
+    Q_INVOKABLE void cancelPlan();
     // 清空最近几轮记忆（不碰陪伴记录 / 档案）。
     Q_INVOKABLE void clearMemory();
 
@@ -99,19 +115,36 @@ signals:
     void crisisConfirmed();
     void crisisCancelled();
 
+    // W1-5 建计划确认流程：
+    // planProposed — 提案弹出，reply 是"您是说……对吗？"，App 据此大字显示 + 播报。
+    // planConfirmed — 老人确认且已写库一次，message 用于播报"已设好……"。
+    // planCancelled — 否定 / 超时 / 无关话主动取消，message 用于播报"好的，那就不改了"。
+    void planProposed(const QString &reply);
+    void planConfirmed(const QString &message);
+    void planCancelled(const QString &message);
+    void confirmPendingChanged();
+    void pendingPlanChanged();
+
 private:
     friend class ::TestAssistantVm;
     explicit AssistantVM(QObject *parent = nullptr);
     void setBusy(bool busy);
     void setCrisisPending(bool pending);
+    void setConfirmPending(bool pending);
     void refreshSystemPrompt();
     void remember(const QString &role, const QString &text);
     void handleCrisisAnswer(const QString &answer);
+    // W1-5：等确认时下一句先到这里判断（否定词优先），不写库就不发模型。
+    void handleConfirmAnswer(const QString &answer);
+    void onConfirmTimeout();
 
     MsgSender *m_sender = nullptr;
+    QTimer *m_confirmTimer = nullptr;   // W1-5：10 秒没回应自动取消
     bool m_busy = false;
     bool m_crisisPending = false;
+    bool m_confirmPending = false;
     int m_sentRequestCount = 0;
     QString m_question;
     QVariantList m_memory;
+    QVariantMap m_pendingPlan;           // W1-5：待确认提案，确认前绝不写库
 };

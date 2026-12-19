@@ -8,6 +8,7 @@
 
 #include <QCoreApplication>
 #include <QQmlEngine>
+#include <QTimer>
 #include <QUrl>
 
 namespace {
@@ -45,6 +46,35 @@ bool isCrisisYes(const QString &text)
     return false;
 }
 
+// W1-5 建计划确认：返回 1=肯定（对/好/是，执行）、-1=否定（不对/不用/取消，撤销）、
+// 0=无关话（既不确认也不取消，保留等待）。否定词必须先判——"不对"里含"对"字，
+// 先看肯定会把否定当成同意，误建计划（评审 B-6）。
+int confirmVerdict(const QString &text)
+{
+    static const QStringList no {
+        QStringLiteral("不对"), QStringLiteral("不用"), QStringLiteral("不要"),
+        QStringLiteral("不必"), QStringLiteral("不是"), QStringLiteral("取消"),
+        QStringLiteral("算了"), QStringLiteral("不需要"), QStringLiteral("不用了"),
+        QStringLiteral("别建"), QStringLiteral("别设"), QStringLiteral("撤销"),
+        QStringLiteral("错了"), QStringLiteral("改天"), QStringLiteral("删了")
+    };
+    for (const QString &word : no) {
+        if (text.contains(word))
+            return -1;
+    }
+    static const QStringList yes {
+        QStringLiteral("对"), QStringLiteral("好"), QStringLiteral("是"),
+        QStringLiteral("嗯"), QStringLiteral("行"), QStringLiteral("可以"),
+        QStringLiteral("确认"), QStringLiteral("创建"), QStringLiteral("就这个"),
+        QStringLiteral("没错"), QStringLiteral("确定"), QStringLiteral("ok")
+    };
+    for (const QString &word : yes) {
+        if (text.contains(word))
+            return 1;
+    }
+    return 0;
+}
+
 } // namespace
 
 AssistantVM *AssistantVM::instance()
@@ -64,7 +94,13 @@ AssistantVM *AssistantVM::create(QQmlEngine *, QJSEngine *)
 AssistantVM::AssistantVM(QObject *parent)
     : QObject(parent)
     , m_sender(new MsgSender(this))
+    , m_confirmTimer(new QTimer(this))
 {
+    // W1-5：10 秒没回应自动取消提案。单次触发，每次 proposePlan 重新 start。
+    m_confirmTimer->setSingleShot(true);
+    m_confirmTimer->setInterval(10000);
+    connect(m_confirmTimer, &QTimer::timeout, this, &AssistantVM::onConfirmTimeout);
+
     // MsgSender 对每次 sendMessage 恰好给一个结果：成功是 responseReceived，
     // 失败是 errorOccurred（配置缺失这类问题会在 sendMessage 里当场同步发出）。
     connect(m_sender, &MsgSender::responseReceived, this, [this](const QString &reply) {
@@ -128,6 +164,95 @@ QVariantMap AssistantVM::parsePlanIntent(const QString &text) const
 bool AssistantVM::isCrisisText(const QString &text) const
 {
     return CarePhrase::isCrisis(text);
+}
+
+QVariantMap AssistantVM::proposePlan(const QString &text)
+{
+    // 已经在等一次确认时，不覆盖旧提案（避免连发两句把前一个挤掉）。
+    if (m_confirmPending)
+        return m_pendingPlan;
+
+    const QVariantMap proposal = parsePlanIntent(text);
+    // needsClarify（每周/每月没说清哪天）只能反问，不进入确认流程、不写库。
+    if (!proposal.value(QStringLiteral("ok")).toBool()
+        || proposal.value(QStringLiteral("needsClarify")).toBool())
+        return proposal;
+
+    m_pendingPlan = proposal;
+    setConfirmPending(true);
+    m_confirmTimer->start(); // 10 秒没回应自动取消
+
+    // 大字卡片 + 播报："您是说……对吗？"。确认文案由最终规则生成，说的=存的。
+    const QString reply = proposal.value(QStringLiteral("confirmText")).toString();
+    emit planProposed(reply);
+    return proposal;
+}
+
+void AssistantVM::confirmPlan()
+{
+    // 连点"对"只执行一次：第一下就清掉确认态并停表，后续调用直接返回。
+    if (!m_confirmPending)
+        return;
+    const QVariantMap plan = m_pendingPlan;
+    m_pendingPlan.clear();
+    setConfirmPending(false); // 内部发 pendingPlanChanged，此时提案已清空
+    m_confirmTimer->stop();
+
+    // 写库：只有确认后到这里才真正创建计划。needsClarify 不会走到这。
+    QString error;
+    const QVariantMap toCreate {
+        { QStringLiteral("title"), plan.value(QStringLiteral("title")) },
+        { QStringLiteral("dose"), plan.value(QStringLiteral("dose")) },
+        { QStringLiteral("note"), plan.value(QStringLiteral("note")) },
+        { QStringLiteral("rule"), plan.value(QStringLiteral("rule")) },
+        { QStringLiteral("windowMin"), 30 },
+        { QStringLiteral("escalateAfterMin"), 15 },
+        { QStringLiteral("allowLate"), true },
+    };
+    AppCore::instance()->createPlan(toCreate, &error);
+    const QString whenText = plan.value(QStringLiteral("whenText")).toString();
+    const QString title = plan.value(QStringLiteral("title")).toString();
+    AppCore::instance()->logOperation(
+        QStringLiteral("提醒"), QStringLiteral("对话确认创建：%1 %2").arg(whenText, title));
+    emit planConfirmed(QStringLiteral("已设好：%1%2").arg(whenText, title));
+}
+
+void AssistantVM::cancelPlan()
+{
+    if (!m_confirmPending)
+        return;
+    m_pendingPlan.clear();
+    setConfirmPending(false);
+    m_confirmTimer->stop();
+    // 取消不改任何计划数据；只播报一句安慰话。
+    emit planCancelled(QStringLiteral("好的，那就不改了"));
+}
+
+void AssistantVM::handleConfirmAnswer(const QString &answer)
+{
+    const int verdict = confirmVerdict(answer);
+    if (verdict > 0) {
+        confirmPlan();
+    } else if (verdict < 0) {
+        cancelPlan();
+    }
+    // verdict == 0（无关话）：既不确认也不取消，保留提案等下一句 / 等超时。
+    // 这一句绝不发给大模型（评审 B-6：等确认时下一句先给确认流程）。
+}
+
+void AssistantVM::onConfirmTimeout()
+{
+    // 10 秒没回应：按取消处理，和老人说"不用"走同一条路径。
+    cancelPlan();
+}
+
+void AssistantVM::setConfirmPending(bool pending)
+{
+    if (m_confirmPending == pending)
+        return;
+    m_confirmPending = pending;
+    emit confirmPendingChanged();
+    emit pendingPlanChanged();
 }
 
 void AssistantVM::clearMemory()
@@ -211,6 +336,13 @@ void AssistantVM::ask(const QString &text)
     const QString question = text.trimmed();
     if (question.isEmpty())
         return;
+
+    // W1-5 等确认时，下一句先交给确认流程判断（否定词优先），绝不发给大模型。
+    // 评审 §3 的路由顺序：正在等确认 → 危机 → 意图 → 闲聊。
+    if (m_confirmPending) {
+        handleConfirmAnswer(question);
+        return;
+    }
 
     // W2-1 危机二次确认：上一句命中危机、正在等老人回答"要不要叫家人"。
     // 这一步必须排在忙判断之前——否则模型还在思考时回答"要"会被 ai_busy 挡掉。

@@ -15,9 +15,9 @@ Rectangle {
     // 试发的结果只属于当前这套配置：切接入方式或重新保存就清掉。
     property string testText: ""
     property bool testOk: false
-    // W1：文字建计划的"提案"，点确认前绝不写库（R6-6 对话与执行分层）。
-    property var pendingPlan: ({})
-    property string pendingText: ""
+    // W1-5：确认态收口到 AssistantVM（C++ 状态机，可单测）。这里只显示，不自己存提案。
+    // 提案、播报、10 秒超时、"不对"判断都在 AssistantVM 里，文字和语音下一句同一入口。
+    readonly property var pendingPlan: AssistantVM.pendingPlan
 
     function sendText() {
         const typed = chatInput.text.trim()
@@ -25,47 +25,27 @@ Rectangle {
             return
         chatInput.text = ""
         card.testText = ""
+        // W1-5 等确认时下一句先交给确认流程：AssistantVM.ask() 内部会先判确认态，
+        // "对/不对/无关话"都不会发给大模型（评审 B-6）。
+        if (AssistantVM.confirmPending) {
+            AssistantVM.ask(typed)
+            return
+        }
         // W2-1：危机话优先于建计划。"我摔倒了…叫我女儿八点过来"这类带时间的
         // 危机话如果先过建计划，会变成每天 8 点的提醒而不进呼救（评审 P0-7）。
         if (AssistantVM.isCrisisText(typed)) {
             AssistantVM.ask(typed)
             return
         }
-        const proposal = AssistantVM.parsePlanIntent(typed)
+        // W1-5：提案进入确认态（内部发 planProposed 播报），点确认前绝不写库。
+        const proposal = AssistantVM.proposePlan(typed)
         if (proposal.ok) {
-            card.pendingPlan = proposal
-            card.pendingText = typed
+            // needsClarify（每周/每月没说哪天）只反问，proposePlan 不会进确认态。
+            if (proposal.needsClarify === true)
+                Notify.info(proposal.clarifyText ? proposal.clarifyText : "请告诉我具体哪天")
             return
         }
         AssistantVM.ask(typed)
-    }
-
-    function confirmCreate() {
-        const p = card.pendingPlan
-        if (!p.ok) {
-            card.pendingPlan = ({})
-            return
-        }
-        // "每周/每月"没说清哪天：反问，不拿今天顶替，也不写库。
-        if (p.needsClarify === true) {
-            Notify.info(p.clarifyText ? p.clarifyText : "请告诉我具体哪天")
-            card.pendingPlan = ({})
-            card.pendingText = ""
-            return
-        }
-        const ok = PlanVM.createPlan({
-            title: p.title,
-            dose: p.dose,
-            note: p.note,
-            rule: p.rule,
-            windowMin: 30,
-            escalateAfterMin: 15,
-            allowLate: true
-        })
-        if (ok)
-            Notify.info("已创建：" + p.whenText + p.title)
-        card.pendingPlan = ({})
-        card.pendingText = ""
     }
 
     function save() {
@@ -94,6 +74,23 @@ Rectangle {
         function onFailed(message) {
             card.testOk = false
             card.testText = message
+        }
+
+        // W1-5：提案弹出时大字显示 + 播报"您是说……对吗？"。tag 用 manual，
+        // 夜间安静模式也放行（device_vm 只放行 manual/sos），老人能听见确认问题。
+        function onPlanProposed(reply) {
+            DeviceVM.speak(reply, "manual")
+        }
+
+        // W1-5：确认已写库 / 取消，都播报一句听得懂的话，并提示看护人后台。
+        function onPlanConfirmed(message) {
+            DeviceVM.speak(message, "manual")
+            Notify.info(message)
+        }
+
+        function onPlanCancelled(message) {
+            DeviceVM.speak(message, "manual")
+            Notify.info(message)
         }
     }
 
@@ -266,9 +263,9 @@ Rectangle {
         Rectangle {
             id: pendingCard
             width: parent.width
-            height: card.pendingPlan.ok === true
+            height: AssistantVM.confirmPending
                     ? pendingColumn.implicitHeight + card.theme.gap * 2 : 0
-            visible: card.pendingPlan.ok === true
+            visible: AssistantVM.confirmPending
             radius: card.theme.radiusSmall
             color: card.theme.surface
             border.width: 3
@@ -303,20 +300,18 @@ Rectangle {
                     AppButton {
                         Layout.fillWidth: true
                         theme: card.theme
-                        text: card.pendingPlan.needsClarify === true ? "知道了" : "确认创建"
+                        text: "对，创建"
                         kind: "primary"
-                        onClicked: card.confirmCreate()
+                        // W1-5：写库在 AssistantVM.confirmPlan()，幂等——连点只执行一次。
+                        onClicked: AssistantVM.confirmPlan()
                     }
 
                     AppButton {
                         Layout.fillWidth: true
                         theme: card.theme
-                        text: "再想想"
+                        text: "不对，取消"
                         kind: "secondary"
-                        onClicked: {
-                            card.pendingPlan = ({})
-                            card.pendingText = ""
-                        }
+                        onClicked: AssistantVM.cancelPlan()
                     }
                 }
             }

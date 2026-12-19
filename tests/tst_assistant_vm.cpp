@@ -18,12 +18,26 @@ class TestAssistantVm : public QObject
     Q_OBJECT
 
 private slots:
+    void initTestCase();
     void crisisSendsNoRequestAndEmitsOnce();
     void crisisAnswerYesConfirmsOnce();
     void crisisAnswerNoCancelsOnce();
     void crisisCheckedBeforeBusy();
     void crisisNotWrittenToMemory();
+
+    // W1-5 建计划确认流程四种情况。
+    void confirmYesCreatesExactlyOnce();
+    void confirmNoCancelsNoWrite();
+    void confirmTimeoutCancelsNoWrite();
+    void confirmUnrelatedKeepsWaiting();
+    void confirmNoWordWinsOverYes(); // "不对"里含"对"，否定必须先判
 };
+
+void TestAssistantVm::initTestCase()
+{
+    // 用隔离的测试库，绝不碰用户真实数据。
+    AppCore::instance()->resetStorage();
+}
 
 void TestAssistantVm::crisisSendsNoRequestAndEmitsOnce()
 {
@@ -91,6 +105,109 @@ void TestAssistantVm::crisisNotWrittenToMemory()
     const int before = vm->memory().size();
     vm->ask(QStringLiteral("胸口疼"));
     QCOMPARE(vm->memory().size(), before);  // 危机原话不进记忆，避免下轮发给模型
+}
+
+// ---- W1-5 建计划确认流程（评审 B-6 / W1-5 验收：肯定/否定/超时/无关话四种）----
+
+// 一句能成功解析、且 needsClarify=false 的提案。
+
+void TestAssistantVm::confirmYesCreatesExactlyOnce()
+{
+    AppCore::instance()->resetStorage();
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy proposed(vm, &AssistantVM::planProposed);
+    QSignalSpy confirmed(vm, &AssistantVM::planConfirmed);
+    QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+    const int before = AppCore::instance()->plans().size();
+
+    const QVariantMap proposal = vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
+    QVERIFY(proposal.value(QStringLiteral("ok")).toBool());
+    QVERIFY(vm->confirmPending());
+    QCOMPARE(proposed.count(), 1);                          // 弹出时播报一次
+    QCOMPARE(AppCore::instance()->plans().size(), before);  // 确认前绝不写库
+
+    // 用文字回答"对"走统一入口（语音的下一句也是同一个 ask）。
+    vm->ask(QStringLiteral("对"));
+    QCOMPARE(confirmed.count(), 1);
+    QCOMPARE(cancelled.count(), 0);
+    QCOMPARE(AppCore::instance()->plans().size(), before + 1); // 写入恰好一条
+    QVERIFY(!vm->confirmPending());
+
+    // 连点"对"：确认态已清，confirmPlan 直接返回，不再写库。
+    vm->confirmPlan();
+    vm->ask(QStringLiteral("对"));
+    QCOMPARE(confirmed.count(), 1);
+    QCOMPARE(AppCore::instance()->plans().size(), before + 1);
+}
+
+void TestAssistantVm::confirmNoCancelsNoWrite()
+{
+    AppCore::instance()->resetStorage();
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy confirmed(vm, &AssistantVM::planConfirmed);
+    QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+    const int before = AppCore::instance()->plans().size();
+
+    vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
+    vm->ask(QStringLiteral("不对"));                        // 下一句先给确认流程，"不对"不发模型
+
+    QCOMPARE(cancelled.count(), 1);
+    QCOMPARE(confirmed.count(), 0);
+    QCOMPARE(AppCore::instance()->plans().size(), before);   // 取消后数据不变
+    QVERIFY(!vm->confirmPending());
+    QCOMPARE(vm->sentRequestCount(), 0);                     // 确认流程不把这句发给大模型
+}
+
+void TestAssistantVm::confirmTimeoutCancelsNoWrite()
+{
+    AppCore::instance()->resetStorage();
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy confirmed(vm, &AssistantVM::planConfirmed);
+    QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+    const int before = AppCore::instance()->plans().size();
+
+    vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
+    QVERIFY(vm->m_confirmTimer->isActive());                 // 提案时启动 10 秒计时
+    // 直接触发超时（friend），等价于"10 秒没回应"。
+    vm->onConfirmTimeout();
+
+    QCOMPARE(cancelled.count(), 1);
+    QCOMPARE(confirmed.count(), 0);
+    QCOMPARE(AppCore::instance()->plans().size(), before);
+    QVERIFY(!vm->confirmPending());
+    QVERIFY(!vm->m_confirmTimer->isActive());
+}
+
+void TestAssistantVm::confirmUnrelatedKeepsWaiting()
+{
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy confirmed(vm, &AssistantVM::planConfirmed);
+    QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+
+    vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
+    vm->ask(QStringLiteral("今天天气怎么样"));              // 无关话：既不确认也不取消
+
+    QCOMPARE(confirmed.count(), 0);
+    QCOMPARE(cancelled.count(), 0);
+    QVERIFY(vm->confirmPending());                           // 仍在等，等下一句或超时
+    QCOMPARE(vm->sentRequestCount(), 0);                     // 也不发给大模型
+
+    // 无关话之后仍可正常确认。
+    vm->ask(QStringLiteral("好"));
+    QCOMPARE(confirmed.count(), 1);
+}
+
+void TestAssistantVm::confirmNoWordWinsOverYes()
+{
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy confirmed(vm, &AssistantVM::planConfirmed);
+    QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+
+    vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
+    vm->ask(QStringLiteral("不对"));                        // "不对"含"对"字，否定必须先判
+
+    QCOMPARE(cancelled.count(), 1);
+    QCOMPARE(confirmed.count(), 0);
 }
 
 QTEST_MAIN(TestAssistantVm)

@@ -243,4 +243,6 @@ target_include_directories(tst_assistant_vm PRIVATE
 )
 target_link_libraries(tst_assistant_vm PRIVATE Qt6::Core Qt6::Qml Qt6::Network Qt6::Test Qt6::Sql)
 add_test(NAME assistant_vm COMMAND tst_assistant_vm)
-set_tests_properties(assistant_vm PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# W1-5 确认流程会写库做断言，隔离到构建目录，绝不碰用户 %APPDATA% 的真实数据。
+set_tests_properties(assistant_vm PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;YIBAN_APP_DB=${CMAKE_CURRENT_BINARY_DIR}/tst_assistant_vm.sqlite")
