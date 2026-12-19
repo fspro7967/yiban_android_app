@@ -157,7 +157,7 @@ signals:
 
 private slots:
     // AG2 第二阶段：真正的 TTS 出口。DeviceVM.speak() 先委托 VoiceVM.say()
-    // 做风格清洗，VoiceVM 再通过 speakText 回到这里出声。
+    // 做风格清洗，VoiceVM 再通过 speechRequested 回到这里出声。
     void doSpeak(const QString &text, const QString &tag);
 
 private:

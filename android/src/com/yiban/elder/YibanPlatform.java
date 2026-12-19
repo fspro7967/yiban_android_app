@@ -409,24 +409,6 @@ public final class YibanPlatform {
         return out.toString();
     }
 
-    /** AG2 S5：按 sid 选中文发音人（0–3 对应 VoiceConfig 的 4 个角色名）。 */
-    public static void setVoiceId(Context ctx, int sid) {
-        ensureTts(ctx);
-        if (sTts == null || !sTtsReady) return;
-        try {
-            java.util.List<android.speech.tts.Voice> voices = new java.util.ArrayList<>();
-            for (android.speech.tts.Voice v : sTts.getVoices()) {
-                if (v == null || v.getLocale() == null) continue;
-                if (!"zh".equalsIgnoreCase(v.getLocale().getLanguage())) continue;
-                if (!v.isNetworkConnectionRequired()) voices.add(v);
-            }
-            if (voices.isEmpty()) return;
-            int i = Math.max(0, Math.min(sid, voices.size() - 1));
-            sTts.setVoice(voices.get(i));
-        } catch (Exception ignored) {
-        }
-    }
-
     /** setLanguage(Locale.CHINA) 是否失败过（没有中文离线引擎时提示用户）。 */
     public static boolean chineseVoiceMissing(Context ctx) {
         ensureTts(ctx);
@@ -983,34 +965,6 @@ public final class YibanPlatform {
             ctx.startService(service);
         } catch (Throwable t) {
             Log.w("YibanPlatform", "停止灯板连接服务失败", t);
-        }
-    }
-
-    // ---------------------------------------------------------------- 全天候监听（AG2 第二阶段 S4）
-
-    /** 麦克风前台服务：灭屏后仍可听唤醒词 / 呼救词，且不被系统挂起。 */
-    public static void startListenService(Context ctx) {
-        try {
-            Intent service = new Intent(ctx, ListenService.class);
-            service.setAction(ListenService.ACTION_START);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.startForegroundService(service);
-            } else {
-                ctx.startService(service);
-            }
-        } catch (Throwable t) {
-            Log.w("YibanPlatform", "启动麦克风监听服务失败", t);
-        }
-    }
-
-    /** 关掉全天候监听时停止服务，常驻通知随之消失。 */
-    public static void stopListenService(Context ctx) {
-        try {
-            Intent service = new Intent(ctx, ListenService.class);
-            service.setAction(ListenService.ACTION_STOP);
-            ctx.startService(service);
-        } catch (Throwable t) {
-            Log.w("YibanPlatform", "停止麦克风监听服务失败", t);
         }
     }
 

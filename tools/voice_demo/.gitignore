@@ -1,0 +1,11 @@
+# 模型文件不进仓库（约 210 MB），跑 download_models.py 自行下载
+model/
+tts-model/
+sherpa-onnx-kws-*/
+kws.tar.bz2
+
+# 运行产物（test_wavs/ 里是回归用的固定音频，要进仓库）
+*.wav
+!test_wavs/*.wav
+keywords_selftest.txt
+__pycache__/

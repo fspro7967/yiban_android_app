@@ -41,7 +41,7 @@ public:
     int pendingCount() const;
 
     Q_INVOKABLE void retrySync();
-    // 陪伴记录立即上传（跳过 30s 防抖）；管理页/单测可用，正常链路走 dialogsChanged。
+    // 陪伴记录立即上传（跳过 30s 防抖）；管理页/单测可用，正常链路走 companionDialogsChanged。
     Q_INVOKABLE void uploadCompanionNow();
     Q_INVOKABLE QString eventLogCsv() const; // 调试：导出待同步事件
 

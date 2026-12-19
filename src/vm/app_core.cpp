@@ -470,6 +470,20 @@ void AppCore::setCompanionDialogs(const QVariantList &dialogs)
     emit companionDialogsChanged();
 }
 
+void AppCore::appendCompanionDialog(const QString &role, const QString &text)
+{
+    const QString body = text.trimmed();
+    if (body.isEmpty())
+        return;
+    QVariantList dialogs = m_companionDialogs;
+    dialogs.append(QVariantMap {
+        { QStringLiteral("ts"), QDateTime::currentMSecsSinceEpoch() },
+        { QStringLiteral("role"), role },
+        { QStringLiteral("text"), body },
+    });
+    setCompanionDialogs(dialogs); // 归一化 + 200 条上限都在这里
+}
+
 QVariantMap AppCore::companionSnapshot(const QString &deviceId) const
 {
     const QVariantMap profile {

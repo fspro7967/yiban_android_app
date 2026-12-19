@@ -72,9 +72,6 @@ void setSpeechRate(double rate);
 void setSpeechPitch(double pitch);
 // 已安装的离线中文发音人名字（可能为空：系统只有英文引擎）。
 QStringList chineseVoices();
-// AG2 S5：按 sid 选发音人（0–3 对应 VoiceConfig::voiceCandidates 顺序）。
-// 切设置后下一次 speak 生效；Java 侧用 TextToSpeech.setVoice 实现。
-void setVoiceId(int sid);
 // setLanguage(Locale.CHINA) 失败过：没有中文离线引擎，界面应提示。
 bool chineseVoiceMissing();
 
@@ -93,10 +90,6 @@ void stopVoiceListening();
 // B2-2：连着灯板时起前台服务保活（connectedDevice 类型，常驻通知），断开时停掉。
 void startConnectionService();
 void stopConnectionService();
-// AG2（第二阶段 S4）：全天候监听的麦克风前台服务（microphone 类型）。
-// 灭屏/切后台时不让系统把麦克风和 Qt 主循环挂起；不需要监听时必须停掉。
-void startListenService();
-void stopListenService();
 // B2-4：是不是 device owner（不是时 startLockTask 会弹"屏幕固定"确认）。
 bool isDeviceOwner();
 

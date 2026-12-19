@@ -4,6 +4,8 @@
 #include <QTranslator>
 
 #ifdef YIBAN_DEV_SHOTS
+#include "app_core.h"
+#include <QDateTime>
 #include <QImage>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -67,6 +69,21 @@ int main(int argc, char *argv[])
                             QMetaObject::invokeMethod(vm, "confirm",
                                                       Q_ARG(qint64, occ.value(QStringLiteral("occurrenceId")).toLongLong()));
                     }
+                }
+                // 仅截图回归：YIBAN_SHOT_CLOCK=HH:MM 把"现在"固定到今天这个时刻（AppCore 的测试时钟），
+                // 配合 YIBAN_PAUSE_MIN=N 先暂停 N 分钟，截暂停中的首页/提醒页/管理后台。
+                if (const QByteArray clock = qgetenv("YIBAN_SHOT_CLOCK"); !clock.isEmpty()) {
+                    const QTime t = QTime::fromString(QString::fromLatin1(clock), QStringLiteral("HH:mm"));
+                    if (t.isValid()) {
+                        AppCore::instance()->setClockForTests(
+                            QDateTime(QDate::currentDate(), t).toMSecsSinceEpoch());
+                        AppCore::instance()->tickForTests();
+                    }
+                }
+                if (const int pauseMin = qEnvironmentVariableIntValue("YIBAN_PAUSE_MIN"); pauseMin > 0) {
+                    bool ok = false;
+                    QMetaObject::invokeMethod(vm, "pauseForMinutes", Q_RETURN_ARG(bool, ok),
+                                              Q_ARG(int, pauseMin));
                 }
             }
             if (const QByteArray page = qgetenv("YIBAN_PAGE"); !page.isEmpty()) {

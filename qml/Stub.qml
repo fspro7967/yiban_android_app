@@ -5,7 +5,7 @@ import QtQuick
 // 还没接上 VM 的数据先放这里（F1-6 的"假数据阶段"），页面只认这一个出口，
 // 接口合进来后只改本文件，页面不用动：
 //   * trend()         ← B1-1 统计趋势接口（I4，RecordVM 的趋势序列）
-//   * paused / pause  ← B1-2 暂停模式（I5，落库 + 暂停期间不弹不升级）
+//   * paused / pause  ← B1-2 暂停模式（I5，落库 + 暂停期间不弹不升级）——已接 ReminderVM
 //   * speechRate      ← B2-7 离线播报语速
 // 每一项的 xxxReal 为 false 时，页面要标明"接入中"，不能让看护人以为已经生效。
 QtObject {
@@ -54,30 +54,20 @@ QtObject {
 
     // ---------------------------------------------------------------- 暂停（B1-2）
 
-    readonly property bool pauseReal: false
+    // 已接 ReminderVM（附录 A.4）：暂停落库、重启保留，到期由 AppCore 的 onTick 自动恢复
+    // 并发 pausedChanged，这里不再需要自己的到期定时器。
+    readonly property bool pauseReal: true
 
-    property bool paused: false
-    property double pausedUntilMs: 0
+    readonly property bool paused: ReminderVM.paused
+    readonly property double pausedUntilMs: ReminderVM.pauseUntilMs
 
+    // untilMs 必须晚于现在，否则 VM 返回 false、状态不变。
     function pauseUntil(untilMs) {
-        stub.pausedUntilMs = untilMs
-        stub.paused = untilMs > Date.now()
+        return ReminderVM.pauseUntil(untilMs)
     }
 
     function resume() {
-        stub.paused = false
-        stub.pausedUntilMs = 0
-    }
-
-    // 到期自动恢复（真接口由 B1 的调度负责，这里只让界面状态跟着走）。
-    property Timer pauseExpiry: Timer {
-        interval: 1000
-        repeat: true
-        running: stub.paused
-        onTriggered: {
-            if (Date.now() >= stub.pausedUntilMs)
-                stub.resume()
-        }
+        return ReminderVM.resumeReminders()
     }
 
     // ---------------------------------------------------------------- 语速（B2-7）

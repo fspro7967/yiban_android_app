@@ -9,7 +9,6 @@
 #include "http_client.h"
 #include "platform.h"
 #include "voice_intent.h"
-#include "voice/voice_config.h"
 #include "voice_vm.h"
 #ifdef Q_OS_ANDROID
 #include "alarm_tts.h"   // 离线播报渲染器（src/ 下，仅 Android 编译）
@@ -17,10 +16,12 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QSettings>
 #include <QSharedPointer>
 #include <QNetworkInformation>
 #include <QDebug>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QLocale>
 #include <QRegularExpression>
 #include <QTextToSpeech>
@@ -57,9 +58,7 @@ DeviceVM::DeviceVM(QObject *parent)
     AppSettings *settings = AppSettings::instance();
     m_voiceEnabled = settings->voiceEnabled();
     m_nightQuiet = settings->nightQuiet();
-    // W3：语速以 AG2 的 VoiceConfig 为准（默认 0.85，角色卡要求）。
-    // AppSettings 里的旧值 0.9 只作兼容兜底；两处不同步时设置卡改了不生效。
-    m_speechRate = VoiceConfig::instance()->speechRate();
+    m_speechRate = settings->speechRate();
     m_speechPitch = settings->speechPitch();
     // TTS 可能在 Java 侧先初始化（闹钟服务），这里把持久化的语速/音调同步下去。
     Platform::setSpeechRate(m_speechRate);
@@ -154,12 +153,22 @@ DeviceVM::DeviceVM(QObject *parent)
     // B2-9：平台把识别到的原始文本送回（已在主线程），这里做意图判定和业务动作。
     Platform::setVoiceResultListener([this](const QString &text) { onVoiceResult(text); });
 
-    // AG2 第二阶段：所有出声先走 VoiceVM.say() 清洗，再回到 doSpeak() 真正出声。
+    // AG2 第二阶段：所有出声先走 VoiceVM.say() 清洗，再经 speechRequested 回到 doSpeak() 真正出声。
     // 这样提醒播报、关怀话术、助手回复共用同一套"≤2句≤40字、不念符号"的口径。
-    connect(VoiceVM::instance(), &VoiceVM::speakText,
-            this, &DeviceVM::doSpeak);
-    connect(VoiceVM::instance(), &VoiceVM::cancelSpeechRequested,
+    connect(VoiceVM::instance(), &VoiceVM::speechRequested, this,
+            [this](const QString &text, const QString &tag) {
+                doSpeak(text, tag);
+                // 夜间安静 / 语音关闭等被拦下时没真正出声，别让 VoiceVM 停在 speaking。
+                if (!m_speaking)
+                    VoiceVM::instance()->handleSpeechFinished();
+            });
+    connect(VoiceVM::instance(), &VoiceVM::speechCancelled,
             this, &DeviceVM::stopSpeaking);
+    // 播报结束（m_speakTimer 估算时长后复位 speaking）同步告诉 VoiceVM，恢复监听状态。
+    connect(this, &DeviceVM::audioChanged, this, [this] {
+        if (!m_speaking && VoiceVM::instance()->state() == QLatin1String("speaking"))
+            VoiceVM::instance()->handleSpeechFinished();
+    });
 
     // AG1 × AG2 对话闭环（原交接点，此处接通）：
     //   AG2 听懂的一句 → AssistantVM.ask() → replyReady → VoiceVM.say() 清洗 → TTS。
@@ -170,6 +179,8 @@ DeviceVM::DeviceVM(QObject *parent)
     connect(VoiceVM::instance(), &VoiceVM::utteranceRecognized, this,
             [askedAt](const QString &text) {
                 askedAt->restart();
+                // 陪伴记录：老人说的这一句留痕（role=elder）。
+                AppCore::instance()->appendCompanionDialog(QStringLiteral("elder"), text);
                 AssistantVM::instance()->ask(text);
             });
     connect(AssistantVM::instance(), &AssistantVM::replyReady, this,
@@ -180,7 +191,7 @@ DeviceVM::DeviceVM(QObject *parent)
                     QStringLiteral("Agent 响应耗时 %1ms（目标 ≤3000ms）").arg(ms));
                 // 陪伴记录：助手这一句留痕（role=agent），与上面的 elder 成对。
                 // 只记成功回复；failed（未配置/网络错）是错误提示，不是对话。
-                VoiceVM::instance()->appendDialogAgent(reply);
+                AppCore::instance()->appendCompanionDialog(QStringLiteral("agent"), reply);
                 VoiceVM::instance()->say(reply, QStringLiteral("assistant"));
             });
     // 失败（未配置 / 网络错）也念出来，否则会一直停在 thinking 等 5 秒兜底。
@@ -197,19 +208,30 @@ DeviceVM::DeviceVM(QObject *parent)
         sos(1);
     });
 
-    // 陪伴记录上云：AG2 只负责攒 dialogs，这里泵给 AppCore 由 SyncVM 上传；
-    // 上传成功后 AppCore 发 companionUploaded，再回来清 VoiceVM 的本地副本。
-    connect(VoiceVM::instance(), &VoiceVM::dialogsChanged, this, [] {
-        AppCore::instance()->setCompanionDialogs(VoiceVM::instance()->dialogs());
+    // 陪伴记录上云：对话由上面两根线攒进 AppCore，SyncVM 防抖上传、成功后清空。
+    // 待传对话持久化在 QSettings，App 被杀后重启还能补传；AppCore 本身不碰 QSettings。
+    {
+        const QByteArray raw = QSettings().value(QStringLiteral("companion/dialogs")).toByteArray();
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (doc.isArray())
+            AppCore::instance()->setCompanionDialogs(doc.array().toVariantList());
+    }
+    connect(AppCore::instance(), &AppCore::companionDialogsChanged, this, [] {
+        const QVariantList dialogs = AppCore::instance()->companionDialogs();
+        QSettings settings;
+        if (dialogs.isEmpty())
+            settings.remove(QStringLiteral("companion/dialogs"));
+        else
+            settings.setValue(QStringLiteral("companion/dialogs"),
+                              QJsonDocument(QJsonArray::fromVariantList(dialogs))
+                                  .toJson(QJsonDocument::Compact));
     });
-    // 上传成功后不清 VoiceVM.dialogs：云端是快照语义，本地保留最近 200 条
-    // 才能在下次上传时带上完整历史（review 2026-12-16：原来清空会互相覆盖）。
+    // 上传成功后如实记一行日志（AG2 的 VoiceVM 在 main 上已无 dialogs()，取 main 侧）。
     connect(AppCore::instance(), &AppCore::companionUploaded, this, [](const QString &storedAt) {
         AppCore::instance()->logOperation(
             QStringLiteral("陪伴记录"),
             QStringLiteral("已归档到云端（%1），本地保留最近对话").arg(storedAt));
     });
-    AppCore::instance()->setCompanionDialogs(VoiceVM::instance()->dialogs());
 
     // 启动后先排一次今天剩下的闹钟（AppCore 的 occurrence 是构造完才有的）
     QTimer::singleShot(1500, this, &DeviceVM::rescheduleAlarms);
@@ -766,10 +788,6 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
     if (text.trimmed().isEmpty() || !m_voiceEnabled)
         return;
 
-    // W3：原来 doSpeak 根本没读 voiceId，设置卡里换发音人不起作用。
-    // 每句播报前按持久化的 sid 选一次中文 Voice（Java 侧 TextToSpeech.setVoice）。
-    Platform::setVoiceId(VoiceConfig::voiceSid(VoiceConfig::instance()->voiceId()));
-
     const bool manual = tag.startsWith(QStringLiteral("manual"));
     const bool emergency = tag.startsWith(QStringLiteral("sos"));
     // 夜间安静只拦"到点自动播报"：用户主动点的和呼救播报必须出声，
@@ -867,16 +885,11 @@ void DeviceVM::onVoiceResult(const QString &text)
         emit voiceListeningChanged();
     }
 
-    // AG2 第二阶段：唤醒词 / 呼救词 / 对话模式先由 VoiceVM 消费。
-    // 呼救词走 ADR-0001 直连 SOS；唤醒词后面的整句话交给 AG1。
-    if (VoiceVM::instance()->onRecognized(text))
-        return;
-
     const VoiceIntent::Intent intent = VoiceIntent::classify(text);
 
     // 意图⑧：说慢点 / 大声点。这是播报控制，不是提醒动作，单独处理。
     if (intent == VoiceIntent::Intent::SpeakSlow) {
-        VoiceVM::instance()->setSpeechRate(0.75);
+        setSpeechRate(0.75);
         emit toast(QStringLiteral("好的，我说慢一点"));
         speak(QStringLiteral("好的，我说慢一点"), QStringLiteral("manual"));
         return;

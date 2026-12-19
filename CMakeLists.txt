@@ -136,12 +136,8 @@ set(VM_SOURCES
         src/vm/assistant_vm.cpp
         src/vm/voice_vm.h
         src/vm/voice_vm.cpp
-        src/voice/voice_text.h
-        src/voice/voice_text.cpp
-        src/voice/keyword_spotter.h
-        src/voice/keyword_spotter.cpp
-        src/voice/voice_config.h
-        src/voice/voice_config.cpp
+        src/voice/voice_engine.h
+        src/voice/voice_engine.cpp
         src/vm/facade_errors.h
         src/comm/app_settings.h
         src/comm/app_settings.cpp
@@ -277,7 +273,6 @@ target_include_directories(yiban_android_app PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/vm
     ${CMAKE_CURRENT_SOURCE_DIR}/src/comm
     ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/voice
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )

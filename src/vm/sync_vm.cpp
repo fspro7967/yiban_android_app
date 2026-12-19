@@ -158,10 +158,10 @@ SyncVM::SyncVM(QObject *parent)
     connect(core, &AppCore::plansChanged, this, &SyncVM::uploadPlans,
             Qt::QueuedConnection);
     connect(core, &AppCore::plansChanged, this, &SyncVM::syncChanged);
-    // 陪伴记录：VoiceVM 攒好对话后经 AppCore 泵过来，30s 防抖上传。
+    // 陪伴记录：DeviceVM 在对话闭环上逐句攒进 AppCore，30s 防抖上传。
     connect(core, &AppCore::companionDialogsChanged, this,
             &SyncVM::scheduleCompanionUpload, Qt::QueuedConnection);
-    // 启动时 VoiceVM 可能已从 QSettings 恢复对话；等本轮构造完再排一次。
+    // 启动时 DeviceVM 可能已从 QSettings 恢复对话；等本轮构造完再排一次。
     QTimer::singleShot(0, this, [this] {
         if (!AppCore::instance()->companionDialogs().isEmpty())
             scheduleCompanionUpload();

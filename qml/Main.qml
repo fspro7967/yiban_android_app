@@ -304,7 +304,8 @@ ApplicationWindow {
             return
         var list = ReminderVM.today
         for (var i = 0; i < list.length; ++i) {
-            if (list[i].state === "notified") {
+            // 暂停中的"已在响"提醒仍是 notified，但暂停期间不该弹（附录 A.4）。
+            if (list[i].state === "notified" && !list[i].paused) {
                 reminderScreen.open(list[i])
                 return
             }

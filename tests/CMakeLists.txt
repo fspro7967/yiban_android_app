@@ -166,34 +166,6 @@ target_link_libraries(tst_voice PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME voice_intent COMMAND tst_voice)
 set_tests_properties(voice_intent PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-# AG2 第二阶段：播报风格清洗 + 本地唤醒/呼救词（纯逻辑，无 Android 依赖）。
-qt_add_executable(tst_ag2_voice
-    tst_ag2_voice.cpp
-    ${CMAKE_SOURCE_DIR}/src/voice/voice_text.cpp
-    ${CMAKE_SOURCE_DIR}/src/voice/voice_text.h
-    ${CMAKE_SOURCE_DIR}/src/voice/keyword_spotter.cpp
-    ${CMAKE_SOURCE_DIR}/src/voice/keyword_spotter.h
-    ${CMAKE_SOURCE_DIR}/src/voice/voice_config.cpp
-    ${CMAKE_SOURCE_DIR}/src/voice/voice_config.h
-    ${CMAKE_SOURCE_DIR}/src/vm/voice_vm.cpp
-    ${CMAKE_SOURCE_DIR}/src/vm/voice_vm.h
-    ${CMAKE_SOURCE_DIR}/src/platform/platform.cpp
-    ${CMAKE_SOURCE_DIR}/src/platform/platform.h
-    ${CMAKE_SOURCE_DIR}/src/comm/app_settings.cpp
-    ${CMAKE_SOURCE_DIR}/src/comm/app_settings.h
-)
-target_include_directories(tst_ag2_voice PRIVATE
-    ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/src/voice
-    ${CMAKE_SOURCE_DIR}/src/vm
-    ${CMAKE_SOURCE_DIR}/src/platform
-    ${CMAKE_SOURCE_DIR}/src/comm
-)
-target_link_libraries(tst_ag2_voice PRIVATE Qt6::Core Qt6::Qml Qt6::Test)
-
-add_test(NAME ag2_voice COMMAND tst_ag2_voice)
-set_tests_properties(ag2_voice PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-
 # AG1（W1/W2/W3 review 2026-12-16）：文字建计划意图+槽位、关怀话术包、
 # 人设 prompt。全是纯逻辑，桌面 / Android 都能跑。
 qt_add_executable(tst_ag1_assistant

@@ -99,13 +99,15 @@ public:
     void applyServerPlans(const QVariantList &serverPlans);
 
     // ---- 陪伴记录上云（PUT /v1/companion/snapshot）----
-    // dialogs 由 AG2 的 VoiceVM 攒好，DeviceVM 负责泵到这里；AppCore 不反向依赖 VoiceVM。
+    // DeviceVM 在对话闭环上逐句 append（elder 说的 / agent 回的）；AppCore 不依赖 VoiceVM。
     // 每项 {ts: 毫秒, role: "elder"|"agent", text}，最多 200 条、单句 ≤2000 字。
     QVariantList companionDialogs() const { return m_companionDialogs; }
     void setCompanionDialogs(const QVariantList &dialogs);
+    // 追加一句（ts 取当前毫秒）；role 只认 "elder" / "agent"，空文本忽略。
+    void appendCompanionDialog(const QString &role, const QString &text);
     // deviceId 由 SyncVM 从 AppSettings 传入，避免 AppCore 依赖持久化层（单测少链一个库）。
     QVariantMap companionSnapshot(const QString &deviceId) const;
-    // 上传成功（含 unchanged:true）：清掉本地待传对话，并让 DeviceVM 清 VoiceVM。
+    // 上传成功（含 unchanged:true）：清掉本地待传对话。
     void markCompanionUploaded(const QString &storedAt);
     QString companionUploadedAt() const { return m_companionUploadedAt; }
     // 按 occurrenceId 合并服务端状态；本地已终态（confirmed/escalated）不被回退。
@@ -319,7 +321,7 @@ private:
     QString m_caregiverName;
     QString m_caregiverPhone;
 
-    // 陪伴记录待传对话（来自 VoiceVM.dialogs，不落 AppCore 的库；VoiceVM 自己持久化）。
+    // 陪伴记录待传对话（不落 AppCore 的库；DeviceVM 负责 QSettings 持久化）。
     QVariantList m_companionDialogs;
     QString m_companionUploadedAt;
 

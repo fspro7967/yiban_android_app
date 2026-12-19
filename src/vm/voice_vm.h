@@ -2,123 +2,119 @@
 
 #include <QObject>
 #include <QString>
-#include <QStringList>
-#include <QVariantList>
-#include <QVariantMap>
-#include <QtGlobal>
 #include <QtQml/qqmlregistration.h>
 
 class QJSEngine;
 class QQmlEngine;
 class QTimer;
-class VoiceConfig;
-namespace VoiceKeyword { class Spotter; }
+class VoiceEngine;
 
-// 语音 facade（AG2 所有，第二阶段新增；接口按 §3.1 冻结，只许追加）。
+// 语音链路 facade（AG2 实现）：唤醒 → 识别 → 交给 agent；agent 回话 → 清洗 → 播报。
 //
-// 分工线：AG2 交出"一句识别好的文字"，AG1 交回"一句要念的文字"。
-//   AG2 ──utteranceRecognized──▶ AG1 ──replyReady/say──▶ AG2
+// 分工口径（第二阶段 §3.1）：
+//   * 本类只做"听"和"说"的链路，不判业务：什么意图、要不要确认，都由 AssistantVM /
+//     AppCore 决定；
+//   * **所有出声都走 say()**（包括提醒播报、关怀话术），这样"播报风格清洗"和
+//     "播报期间暂停监听"只需要在这里实现一处；
+//   * 呼救词不走 agent：识别到直接发 sosWordHeard，由 SOS 流程接管（ADR-0001）。
 //
-// 所有出声都走 say()：风格清洗（S5）和"播报时不监听"只在这一处实现。
-// DeviceVM.speak() 已经改成委托到这里，再由 speakText 回到 DeviceVM 真正出声，
-// 因此提醒播报、关怀话术、助手回复的口径完全一致。
-//
-// 呼救词是例外：sosWordHeard 直接进 SOS 流程（ADR-0001），不经过 agent。
+// 引擎是可替换的：
+//   * 默认 NullEngine —— 没接语音后端时 state 一直是 "unavailable"，不会崩溃；
+//   * 真引擎（sherpa-onnx 的 KWS + 流式 ASR）落地后，在 voice_engine.cpp 里注册即可，
+//     本类不用改。这样 F1 可以先用 QML 假数据把界面接出来。
 class VoiceVM : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
 
-    // idle / listening / thinking / speaking / off
+    // idle / listening（待机听唤醒词）/ thinking（已唤醒，正在听一句话）
+    // / speaking（正在播报）/ off（用户关了语音）/ unavailable（没有语音后端）
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
-    Q_PROPERTY(QString wakeWord READ wakeWord WRITE setWakeWord NOTIFY configChanged)
-    // 4 个候选的角色名（温和女声 / 沉稳男声 / 明亮女声 / 亲切男声）。
-    Q_PROPERTY(QString voiceId READ voiceId WRITE setVoiceId NOTIFY configChanged)
-    Q_PROPERTY(double speechRate READ speechRate WRITE setSpeechRate NOTIFY configChanged)
-    Q_PROPERTY(bool listening READ isListening NOTIFY stateChanged)
-    // W1：识别到的文字上屏（设置卡/主界面绑定这一属性，满足"屏幕出现识别文字"）。
-    Q_PROPERTY(QString lastRecognized READ lastRecognized NOTIFY lastRecognizedChanged)
-    // 陪伴记录上云（给 AG1）：本机攒下的对话 [{ts,role,text}, ...]，毫秒时间戳。
-    // AG1 的 AppCore::companionSnapshot() 直接读这个属性组装 dialogs 字段。
-    Q_PROPERTY(QVariantList dialogs READ dialogs NOTIFY dialogsChanged)
+    Q_PROPERTY(bool enabled READ enabled WRITE setEnabled NOTIFY enabledChanged)
+    Q_PROPERTY(bool available READ available NOTIFY stateChanged)
+    // 当前唤醒词（设置页展示用，真正的词表在引擎里）
+    Q_PROPERTY(QString wakeWord READ wakeWord NOTIFY configChanged)
+    // 最近一次识别到的文字，QML 可以用来做"没听清，请再说一遍"的提示
+    Q_PROPERTY(QString lastUtterance READ lastUtterance NOTIFY utteranceChanged)
+    // 多少秒没听到有效的话就回到待机（避免一直开着麦克风）
+    Q_PROPERTY(int idleTimeoutSec READ idleTimeoutSec WRITE setIdleTimeoutSec NOTIFY configChanged)
+    // 播报期间暂停监听：避免自己的声音被自己识别成用户说话（回声）
+    Q_PROPERTY(bool pauseListeningWhileSpeaking READ pauseListeningWhileSpeaking
+                   WRITE setPauseListeningWhileSpeaking NOTIFY configChanged)
 
 public:
+    // C++ 侧（DeviceVM 接线）与 QML 用的是同一个对象，写法同 AssistantVM。
     static VoiceVM *instance();
     static VoiceVM *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 
-    QString state() const { return m_state; }
+    explicit VoiceVM(QObject *parent = nullptr);
+    ~VoiceVM() override;
+
+    QString state() const;
+    bool enabled() const;
+    bool available() const;
     QString wakeWord() const;
-    void setWakeWord(const QString &word);
-    QString voiceId() const;
-    void setVoiceId(const QString &voiceId);
-    double speechRate() const;
-    void setSpeechRate(double rate);
-    bool isListening() const { return m_state == QStringLiteral("listening"); }
-    QString lastRecognized() const { return m_lastRecognized; }
-    QVariantList dialogs() const { return m_dialogs; }
+    QString lastUtterance() const;
+    int idleTimeoutSec() const;
+    bool pauseListeningWhileSpeaking() const;
 
-    // 统一播报出口：清洗 → TTS；播报期间暂停监听。
-    Q_INVOKABLE void say(const QString &text, const QString &tag = QStringLiteral("manual"));
-    Q_INVOKABLE void cancelSpeech();
+    void setEnabled(bool enabled);
+    void setIdleTimeoutSec(int seconds);
+    void setPauseListeningWhileSpeaking(bool pause);
 
-    // 全双工入口（W3）：打开后麦克风前台服务常驻，唤醒词/呼救词本地检测。
+    // 开始/停止待机监听。enabled=false 或引擎不可用时是空操作。
     Q_INVOKABLE void startListening();
     Q_INVOKABLE void stopListening();
-    // 对话模式：按住说话后，识别出的整句话交给 AG1（不是提醒确认）。
-    Q_INVOKABLE void startConversation();
 
-    // 陪伴记录：助手回复由 DeviceVM 在 replyReady 处转进来（role 由 AG2 内部填）。
-    void appendDialogAgent(const QString &text);
-    // AG1 上传成功后调 clearDialogs() 清掉已归档的对话。
-    Q_INVOKABLE void clearDialogs();
+    // **唯一出声入口**：清洗（去符号、控长度、数字口语化）→ 交给播报器。
+    // tag 只用于日志/埋点（reminder / care / agent / sos）。
+    Q_INVOKABLE void say(const QString &text, const QString &tag = QString());
+    Q_INVOKABLE void cancelSpeech();
 
-    Q_INVOKABLE QStringList wakeWordCandidates() const;
-    Q_INVOKABLE QStringList voiceCandidates() const;
-    // 播报风格自动检查（§7 用）。
-    Q_INVOKABLE bool compliant(const QString &text) const;
-    Q_INVOKABLE QString cleanText(const QString &text) const;
-    Q_INVOKABLE bool available() const;
+    // 播报风格清洗：纯函数，单测/工具可以直接用。
+    //   - 去掉 markdown 记号、括号注释、连续空白
+    //   - 句号逗号分号等符号读不出来，换成短停顿
+    //   - 超长截断到 maxChars（S5：≤2 句、≤40 字）
+    static QString cleanForSpeech(const QString &text, int maxChars = 40);
 
-    // 由 DeviceVM 的平台识别回调转发进来（已经在主线程）。
-    // 返回 true 表示这句话已被语音链路消费（呼救词或唤醒词/对话模式）。
-    bool onRecognized(const QString &text);
+    // 引擎回调（不进 QML）：语音后端从这里把结果送上来
+    void handleWakeWord(const QString &word);
+    void handleUtterance(const QString &text);
+    void handleSpeechStarted();
+    void handleSpeechFinished();
+    void handleEngineError(const QString &code, const QString &message);
 
 signals:
     void stateChanged();
-    // W2：给 HW2 灯板用的语义化状态（idle/listening/thinking/speaking/off）。
-    // HW2 直接 connect 这个信号驱动灯板图案，不必解析 Q_PROPERTY。
-    void voiceStateForBoard(const QString &state);
+    void enabledChanged();
     void configChanged();
-    void lastRecognizedChanged();
-    void dialogsChanged();
-    // §3.1 冻结签名
+    void utteranceChanged();
+
+    // 唤醒后识别出的一句话 → 由 QML/AG1 转给 AssistantVM.ask()
     void utteranceRecognized(const QString &text);
+    // 听到呼救词 → 直接进 SOS，不经过 agent（ADR-0001）
     void sosWordHeard(const QString &word);
-    // AG2 内部：DeviceVM 收到后走既有 TTS 通路（含夜间安静/重复抑制）。
-    void speakText(const QString &text, const QString &tag);
-    void cancelSpeechRequested();
-    void toast(const QString &text);
+    // 请平台层真正出声（DeviceVM / Platform::speak）。已经清洗过，调用方不用再处理。
+    void speechRequested(const QString &text, const QString &tag);
+    // 请平台层立刻停止播报（老人说"别念了"、来了 SOS、页面被关）
+    void speechCancelled();
+    void failed(const QString &code, const QString &message);
+
+private slots:
+    void onIdleTimeout();
 
 private:
-    explicit VoiceVM(QObject *parent = nullptr);
-    ~VoiceVM() override;
     void setState(const QString &state);
-    void onSpeakTimer();
-    void onThinkTimeout();
-    void resumeListening();  // W1：一句识别/播报结束后重新拉起监听
-    void setLastRecognized(const QString &text);
-    void appendDialog(const QString &role, const QString &text);  // 陪伴记录留痕
-    void loadDialogs();
-    void persistDialogs();
+    void restartIdleTimer();
+    void syncEngineState();
 
-    VoiceConfig *m_config = nullptr;
-    VoiceKeyword::Spotter *m_spotter = nullptr;
-    QTimer *m_speakTimer = nullptr;
-    QTimer *m_thinkTimer = nullptr;
-    QString m_lastRecognized;
-    QVariantList m_dialogs;  // 最多 200 条，保留最近的
-    QString m_state = QStringLiteral("idle");
-    bool m_conversation = false;
-    qint64 m_lastWakeMs = -1;
+    VoiceEngine *m_engine = nullptr;
+    QTimer *m_idleTimer = nullptr;
+    QString m_state;
+    bool m_enabled = true;
+    QString m_lastUtterance;
+    int m_idleTimeoutSec = 8;
+    bool m_pauseWhileSpeaking = true;
+    bool m_speaking = false;
 };
