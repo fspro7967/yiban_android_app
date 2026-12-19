@@ -360,11 +360,19 @@ ApplicationWindow {
         function onToast(text) { toast.show(text) }
         function onCommandRejected(code, message) { toast.show(message) }
 
-        // W2-1：危机话在 AssistantVM 里本地拦下，不发大模型。这里直接念安抚话术并进呼救流程
-        //（startSos 有 5 秒倒计时、可取消），不再只是提示词里"说要通知家人"却什么都不做。
+        // W2-1：危机话在 AssistantVM 里本地拦下，不发大模型。
+        // 按 B-10：命中后只播报"要不要叫家人"这一句问话，不自动拨号——
+        // 误报（"带来人参""这鞋穿着不舒服"）最多多问一句，不会误拨。
+        // 老人回答"要"→ crisisConfirmed 才进 startSos（5 秒倒计时、可取消）；
+        // 回答"不用"→ crisisCancelled，念一句确认，不拨号。
         function onCrisisDetected(text, reply) {
             DeviceVM.speak(reply, "sos")
+        }
+        function onCrisisConfirmed() {
             window.startSos()
+        }
+        function onCrisisCancelled() {
+            DeviceVM.speak("好的，那我先不叫了，有需要随时喊我。", "sos")
         }
     }
 

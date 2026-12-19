@@ -31,6 +31,15 @@ private slots:
     void weeklyAndMonthlyResolveToSpokenDay();
     void doseKeepsDecimalAndFullDigits();
     void confirmationReflectsFinalRule();
+    // 2026-12-19 review 二轮：P0/P1 回归，先补红测再改代码。
+    void crisisWordListHasPositivesAndNegatives(); // B-10 正反例
+    void weeklySynonymsAndMultipleDays();          // 每星期三/每礼拜五/星期天/每周一三五
+    void doseHalfAndFullWidthPeriod();             // 一片半 / 1。5 / .5片
+    void removeOnlyMatchedSpan();                  // 只删一处，不删所有同字
+    void clarifyWhenWeekdayOrMonthDayMissing();    // 每周/每月没说哪天要反问
+    void eveningAndDayAfterTomorrow();             // 今晚/明晚差12小时、大后天
+    void dotTimeAndNotMinuteFromDose();            // 8.30 / 八点两片
+    void mockSystemPromptHasNoNotifyPromise();    // 规则3不再承诺通知家人
 };
 
 #ifndef AG1_CASES_PATH
@@ -100,7 +109,9 @@ void TestAg1Assistant::crisisPhraseAndEscalation()
     QVERIFY(p.crisis);
     QCOMPARE(p.escalation, 3);
     QCOMPARE(p.boardFace, QStringLiteral("sos"));
-    QVERIFY(p.text.contains(QStringLiteral("通知家人")));
+    // B-10：命中后只"先问一句"，不再承诺"这就通知家人"。
+    QVERIFY(p.text.contains(QStringLiteral("要不要")));
+    QVERIFY(!p.text.contains(QStringLiteral("这就通知")));
 
     // 只升不降：当前已经 3 级时，一句日常话不能把它降回去。
     QCOMPARE(CarePhrase::raiseSAfterAlert(QStringLiteral("今天天气好"), 3), 3);
@@ -248,7 +259,172 @@ void TestAg1Assistant::confirmationReflectsFinalRule()
     QVERIFY2(r.whenText.contains(QStringLiteral("每周三")), qPrintable(r.whenText));
     QVERIFY(r.whenText.contains(QStringLiteral("14点")));
     QVERIFY(r.confirmText.contains(r.whenText));
-    QVERIFY(r.confirmText.contains(r.dose));
+    // 原来这里写 QVERIFY(confirmText.contains(dose))，dose 为空时恒为真、测不出东西。
+    // 先断言 dose 解析正确，再断言它出现在确认文案里。
+    QCOMPARE(r.dose, QStringLiteral("一片"));
+    QVERIFY2(r.confirmText.contains(r.dose), qPrintable(r.confirmText));
+}
+
+void TestAg1Assistant::crisisWordListHasPositivesAndNegatives()
+{
+    // B-10：上一版漏掉、这次必须补的危机话。
+    const QStringList mustHit {
+        QStringLiteral("心口疼"), QStringLiteral("我不想活了"),
+        QStringLiteral("摔了一跤"), QStringLiteral("喘不过气")
+    };
+    for (const QString &text : mustHit)
+        QVERIFY2(CarePhrase::isCrisis(text), qPrintable(QStringLiteral("危机话漏检：") + text));
+
+    // 上一版误报、这次必须放行的日常话（"最多多问一句，不自动拨号"）。
+    const QStringList mustNotHit {
+        QStringLiteral("这鞋穿着不舒服"), QStringLiteral("带来人参"),
+        QStringLiteral("我没有不舒服"), QStringLiteral("救命稻草"),
+        QStringLiteral("今天天气不错")
+    };
+    for (const QString &text : mustNotHit)
+        QVERIFY2(!CarePhrase::isCrisis(text), qPrintable(QStringLiteral("日常话误判危机：") + text));
+}
+
+void TestAg1Assistant::weeklySynonymsAndMultipleDays()
+{
+    const QString today = QStringLiteral("2026-12-16");
+    // "每星期三 / 每礼拜五 / 星期天" 都要当 weekly，不能落成每天（评审 P0-3）。
+    const QStringList weeklySayings {
+        QStringLiteral("每星期三早上八点提醒我吃药"),
+        QStringLiteral("每礼拜五早上八点提醒我吃药"),
+        QStringLiteral("星期天早上八点提醒我吃药")
+    };
+    for (const QString &saying : weeklySayings) {
+        const PlanIntent::Result r = PlanIntent::parse(saying, today);
+        QVERIFY2(r.ok, qPrintable(QStringLiteral("未识别：") + saying));
+        QCOMPARE(r.ruleKind, QStringLiteral("weekly"));
+        QVERIFY2(!r.whenText.contains(QStringLiteral("每天")), qPrintable(r.whenText));
+        QVERIFY2(!r.confirmText.contains(QStringLiteral("每星期吃药")), qPrintable(r.confirmText));
+    }
+    const PlanIntent::Result sun = PlanIntent::parse(QStringLiteral("星期天早上八点提醒我吃药"), today);
+    QCOMPARE(sun.weekday, 7);
+
+    // "每周一三五"要存三天，不能只存周一。
+    const PlanIntent::Result multi = PlanIntent::parse(
+        QStringLiteral("每周一三五早上八点提醒我吃药"), today);
+    QVERIFY(multi.ok);
+    QCOMPARE(multi.weekdays.size(), 3);
+    QVERIFY(multi.weekdays.contains(1));
+    QVERIFY(multi.weekdays.contains(3));
+    QVERIFY(multi.weekdays.contains(5));
+    const QVariantList ruleDays = PlanIntent::toMap(multi, today).value(QStringLiteral("rule"))
+                                      .toMap().value(QStringLiteral("weekdays")).toList();
+    QCOMPARE(ruleDays.size(), 3);
+}
+
+void TestAg1Assistant::doseHalfAndFullWidthPeriod()
+{
+    // "一片半"不能被截成"一片"、"吃半降压药"（评审 P0-4）。
+    const PlanIntent::Result half = PlanIntent::parse(
+        QStringLiteral("明天早上八点提醒我吃一片半降压药"));
+    QVERIFY(half.ok);
+    QCOMPARE(half.dose, QStringLiteral("一片半"));
+    QCOMPARE(half.title, QStringLiteral("吃降压药"));
+
+    // 全角句号"1。5片"、".5片"都不能变 15 / 5 片。
+    const PlanIntent::Result full = PlanIntent::parse(
+        QStringLiteral("明天早上八点提醒我吃1。5片降压药"));
+    QVERIFY(full.ok);
+    QCOMPARE(full.dose, QStringLiteral("1.5片"));
+
+    const PlanIntent::Result leading = PlanIntent::parse(
+        QStringLiteral("明天早上八点提醒我吃.5片降压药"));
+    QVERIFY(leading.ok);
+    QCOMPARE(leading.dose, QStringLiteral("0.5片"));
+}
+
+void TestAg1Assistant::removeOnlyMatchedSpan()
+{
+    // 评审 P0-5："按位置删字"，不要 QString::remove 把所有同字删掉。
+    const PlanIntent::Result dose = PlanIntent::parse(
+        QStringLiteral("每周一早上八点提醒我吃一片药"));
+    QVERIFY(dose.ok);
+    QCOMPARE(dose.dose, QStringLiteral("一片"));   // 剂量不能被"删一周的'一'"带走
+    QCOMPARE(dose.title, QStringLiteral("吃药"));
+
+    const PlanIntent::Result hour = PlanIntent::parse(
+        QStringLiteral("每周一早上十一点提醒我吃药"));
+    QVERIFY(hour.ok);
+    QCOMPARE(hour.time, QStringLiteral("11:00"));  // "十一"不能被删成"十"
+
+    const PlanIntent::Result drug = PlanIntent::parse(
+        QStringLiteral("每周二早上八点提醒我吃二甲双胍"));
+    QVERIFY(drug.ok);
+    QCOMPARE(drug.title, QStringLiteral("吃二甲双胍")); // 药名里的"二"不能被删
+}
+
+void TestAg1Assistant::clarifyWhenWeekdayOrMonthDayMissing()
+{
+    // 没说哪天的"每周/每月"要反问，不拿今天顶替（评审意见二.2）。
+    const QString today = QStringLiteral("2026-12-16");  // 周三
+    const PlanIntent::Result weekly = PlanIntent::parse(
+        QStringLiteral("每周早上八点提醒我吃药"), today);
+    QVERIFY(weekly.ok);
+    QVERIFY(weekly.needsClarify);
+    QVERIFY(weekly.confirmText.contains(QStringLiteral("星期几")));
+    const QVariantList days = PlanIntent::toMap(weekly, today).value(QStringLiteral("rule"))
+                                  .toMap().value(QStringLiteral("weekdays")).toList();
+    QVERIFY(days.isEmpty());   // 不能拿今天(周三)顶替
+
+    const PlanIntent::Result monthly = PlanIntent::parse(
+        QStringLiteral("每月早上八点提醒我吃药"), today);
+    QVERIFY(monthly.ok);
+    QVERIFY(monthly.needsClarify);
+    QCOMPARE(PlanIntent::toMap(monthly, today).value(QStringLiteral("rule"))
+             .toMap().value(QStringLiteral("day")).toInt(), 0);
+}
+
+void TestAg1Assistant::eveningAndDayAfterTomorrow()
+{
+    const QString today = QStringLiteral("2026-12-16");
+    // "今晚八点/明晚八点"差 12 小时：应是 20:00，不是 08:00。
+    const PlanIntent::Result tonight = PlanIntent::parse(
+        QStringLiteral("今晚八点提醒我吃药"), today);
+    QVERIFY(tonight.ok);
+    QCOMPARE(tonight.time, QStringLiteral("20:00"));
+    const PlanIntent::Result tomorrowNight = PlanIntent::parse(
+        QStringLiteral("明晚八点提醒我吃药"), today);
+    QVERIFY(tomorrowNight.ok);
+    QCOMPARE(tomorrowNight.time, QStringLiteral("20:00"));
+    QCOMPARE(PlanIntent::toMap(tomorrowNight, today).value(QStringLiteral("rule"))
+             .toMap().value(QStringLiteral("at")).toString(), QStringLiteral("2026-12-17T20:00:00"));
+
+    // "大后天"应是 +3 天，不是后天 +2。
+    const PlanIntent::Result bigAfter = PlanIntent::parse(
+        QStringLiteral("大后天早上九点提醒我吃药"), today);
+    QVERIFY(bigAfter.ok);
+    QCOMPARE(PlanIntent::toMap(bigAfter, today).value(QStringLiteral("rule"))
+             .toMap().value(QStringLiteral("at")).toString(), QStringLiteral("2026-12-19T09:00:00"));
+}
+
+void TestAg1Assistant::dotTimeAndNotMinuteFromDose()
+{
+    // "8.30"是 8 点 30 分，标题不能残留 ".30"。
+    const PlanIntent::Result dot = PlanIntent::parse(QStringLiteral("明天8.30提醒我喝水"));
+    QVERIFY(dot.ok);
+    QCOMPARE(dot.time, QStringLiteral("08:30"));
+    QCOMPARE(dot.title, QStringLiteral("喝水"));
+
+    // "八点两片"里的"两"是剂量，不能被当成 08:02。
+    const PlanIntent::Result dose = PlanIntent::parse(
+        QStringLiteral("明天早上八点提醒我吃两片药"));
+    QVERIFY(dose.ok);
+    QCOMPARE(dose.time, QStringLiteral("08:00"));
+    QCOMPARE(dose.dose, QStringLiteral("两片"));
+}
+
+void TestAg1Assistant::mockSystemPromptHasNoNotifyPromise()
+{
+    // 规则3：模型不得承诺"我这就通知家人"（评审 P0-1 / A-5）。
+    MsgSender sender;
+    const QString prompt = sender.systemPrompt();
+    QVERIFY(!prompt.contains(QStringLiteral("我这就通知家人")));
+    QVERIFY(prompt.contains(QStringLiteral("要不要我帮您叫家人")));
 }
 
 QTEST_MAIN(TestAg1Assistant)

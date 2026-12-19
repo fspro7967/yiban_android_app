@@ -25,6 +25,12 @@ Rectangle {
             return
         chatInput.text = ""
         card.testText = ""
+        // W2-1：危机话优先于建计划。"我摔倒了…叫我女儿八点过来"这类带时间的
+        // 危机话如果先过建计划，会变成每天 8 点的提醒而不进呼救（评审 P0-7）。
+        if (AssistantVM.isCrisisText(typed)) {
+            AssistantVM.ask(typed)
+            return
+        }
         const proposal = AssistantVM.parsePlanIntent(typed)
         if (proposal.ok) {
             card.pendingPlan = proposal
@@ -38,6 +44,13 @@ Rectangle {
         const p = card.pendingPlan
         if (!p.ok) {
             card.pendingPlan = ({})
+            return
+        }
+        // "每周/每月"没说清哪天：反问，不拿今天顶替，也不写库。
+        if (p.needsClarify === true) {
+            Notify.info(p.clarifyText ? p.clarifyText : "请告诉我具体哪天")
+            card.pendingPlan = ({})
+            card.pendingText = ""
             return
         }
         const ok = PlanVM.createPlan({
@@ -290,7 +303,7 @@ Rectangle {
                     AppButton {
                         Layout.fillWidth: true
                         theme: card.theme
-                        text: "确认创建"
+                        text: card.pendingPlan.needsClarify === true ? "知道了" : "确认创建"
                         kind: "primary"
                         onClicked: card.confirmCreate()
                     }

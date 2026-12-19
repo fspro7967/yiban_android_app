@@ -19,6 +19,32 @@ bool isHttpUrl(const QString &text)
         && (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https"));
 }
 
+// W2-1 危机二次确认：判断老人对"要不要叫家人"的回答。
+// 否定词必须先判——"不用""不要"里都含"要"，"不对"里含"对"，
+// 先看肯定会把否定当成同意，直接拨号（评审 P0-2 的误拨风险）。
+bool isCrisisYes(const QString &text)
+{
+    static const QStringList no {
+        QStringLiteral("不用"), QStringLiteral("不要"), QStringLiteral("不必"),
+        QStringLiteral("算了"), QStringLiteral("不需要"), QStringLiteral("别叫"),
+        QStringLiteral("不用了"), QStringLiteral("没有"), QStringLiteral("不用叫")
+    };
+    for (const QString &word : no) {
+        if (text.contains(word))
+            return false;
+    }
+    static const QStringList yes {
+        QStringLiteral("要"), QStringLiteral("好"), QStringLiteral("是"),
+        QStringLiteral("嗯"), QStringLiteral("对"), QStringLiteral("叫"),
+        QStringLiteral("打"), QStringLiteral("联系"), QStringLiteral("帮我")
+    };
+    for (const QString &word : yes) {
+        if (text.contains(word))
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 AssistantVM *AssistantVM::instance()
@@ -99,6 +125,11 @@ QVariantMap AssistantVM::parsePlanIntent(const QString &text) const
     return PlanIntent::toMap(PlanIntent::parse(text));
 }
 
+bool AssistantVM::isCrisisText(const QString &text) const
+{
+    return CarePhrase::isCrisis(text);
+}
+
 void AssistantVM::clearMemory()
 {
     if (m_memory.isEmpty())
@@ -177,21 +208,31 @@ bool AssistantVM::saveOllamaConfig(const QString &serverUrl, const QString &mode
 
 void AssistantVM::ask(const QString &text)
 {
-    if (m_busy) {
-        emit commandRejected(QStringLiteral("ai_busy"), facadeErrorText(QStringLiteral("ai_busy")));
+    const QString question = text.trimmed();
+    if (question.isEmpty())
+        return;
+
+    // W2-1 危机二次确认：上一句命中危机、正在等老人回答"要不要叫家人"。
+    // 这一步必须排在忙判断之前——否则模型还在思考时回答"要"会被 ai_busy 挡掉。
+    if (m_crisisPending) {
+        handleCrisisAnswer(question);
         return;
     }
-    const QString question = text.trimmed();
 
-    // W2-1 危机话拦截（review 点名"胸口疼"直接发给大模型、App 没动作）：
-    // 本地规则在发送之前先判，命中就不发第三方模型（ADR-0001），
-    // 记住这轮问答后发 crisisDetected，由 Main.qml 进呼救/通知家人流程。
+    // 危机判断移到最前面（评审 P0-6）：即使模型在忙，危机话也要先被本地拦下，
+    // 不能因为"请稍等"而漏掉呼救。命中不发第三方模型（ADR-0001），
+    // 也**不写进记忆**（否则下一轮会随系统提示把危机原话再发给模型）。
     if (CarePhrase::isCrisis(question)) {
         const CarePhrase::Phrase phrase = CarePhrase::forInput(
             question, AppCore::instance()->elderName());
-        remember(QStringLiteral("elder"), question);
-        remember(QStringLiteral("agent"), phrase.text);
+        setCrisisPending(true);
+        // 只发一次：由 Main.qml 先问"要不要叫家人"，老人回答后再决定拨不拨号。
         emit crisisDetected(question, phrase.text);
+        return;
+    }
+
+    if (m_busy) {
+        emit commandRejected(QStringLiteral("ai_busy"), facadeErrorText(QStringLiteral("ai_busy")));
         return;
     }
 
@@ -199,7 +240,31 @@ void AssistantVM::ask(const QString &text)
     m_question = question;
     refreshSystemPrompt(); // 把最近几轮记忆带进本轮 prompt
     setBusy(true);
+    ++m_sentRequestCount;
+    emit sentRequestCountChanged();
     m_sender->sendMessage(m_question);
+}
+
+void AssistantVM::handleCrisisAnswer(const QString &answer)
+{
+    const bool yes = isCrisisYes(answer);
+    setCrisisPending(false);
+    // 肯定才进呼救；否定只取消。两种都只发一次。
+    if (yes) {
+        AppCore::instance()->logOperation(
+            QStringLiteral("呼救"), QStringLiteral("老人确认呼救，进入 SOS 流程"));
+        emit crisisConfirmed();
+    } else {
+        emit crisisCancelled();
+    }
+}
+
+void AssistantVM::setCrisisPending(bool pending)
+{
+    if (m_crisisPending == pending)
+        return;
+    m_crisisPending = pending;
+    emit crisisPendingChanged();
 }
 
 void AssistantVM::setBusy(bool busy)

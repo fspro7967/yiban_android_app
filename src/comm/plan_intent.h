@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QList>
 #include <QString>
 #include <QVariantMap>
 
@@ -18,11 +19,15 @@ struct Result {
     QString note;        // 饭后温水送服（可空）
     QString time;        // 08:00
     QString ruleKind;    // daily / once / weekly / monthly
-    int offsetDays = 0;  // once 相对今天：今天 0 / 明天 1 / 后天 2
-    int weekday = 0;     // weekly：1=周一 … 7=周日；0 表示句子没写，由调用方兜底
-    int monthDay = 0;    // monthly：1..31；0 表示句子没写，由调用方兜底
+    int offsetDays = 0;  // once 相对今天：今天 0 / 明天 1 / 后天 2 / 大后天 3
+    int weekday = 0;     // 兼容单值：weekdays 的第一个；1=周一 … 7=周日
+    QList<int> weekdays; // weekly：支持"每周一三五"多天
+    int monthDay = 0;    // monthly：1..31；0 表示句子没写
     QString whenText;    // 明天早上八点（给人看的）
     QString confirmText; // 你是说……对吗？
+    // weekly/monthly 但没说清哪天/几号：需要反问，不能拿今天顶替（评审 P0-3/P1）。
+    bool needsClarify = false;
+    QString clarifyText;
 };
 
 // today: yyyy-MM-dd；传空串则用 QDate::currentDate()。

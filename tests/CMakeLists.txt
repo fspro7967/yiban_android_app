@@ -217,3 +217,30 @@ target_compile_definitions(tst_ag1_assistant PRIVATE
 
 add_test(NAME ag1_assistant COMMAND tst_ag1_assistant)
 set_tests_properties(ag1_assistant PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# W2-1 危机接线回归（2026-12-19 review）：AssistantVM 此前不在任何测试目标里。
+# 验证危机句请求次数为 0、crisisDetected 只发一次、忙时也先判危机。
+qt_add_executable(tst_assistant_vm
+    tst_assistant_vm.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/assistant_vm.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/assistant_vm.h
+    ${CMAKE_SOURCE_DIR}/src/vm/app_core.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/app_core.h
+    ${CMAKE_SOURCE_DIR}/src/vm/profile_vm.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/profile_vm.h
+    ${CMAKE_SOURCE_DIR}/src/msgsender.cpp
+    ${CMAKE_SOURCE_DIR}/include/msgsender.h
+    ${CMAKE_SOURCE_DIR}/src/comm/plan_intent.cpp
+    ${CMAKE_SOURCE_DIR}/src/comm/plan_intent.h
+    ${CMAKE_SOURCE_DIR}/src/voice/care_phrase_pack.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/care_phrase_pack.h
+)
+target_include_directories(tst_assistant_vm PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/vm
+    ${CMAKE_SOURCE_DIR}/src/comm
+    ${CMAKE_SOURCE_DIR}/src/voice
+    ${CMAKE_SOURCE_DIR}/include
+)
+target_link_libraries(tst_assistant_vm PRIVATE Qt6::Core Qt6::Qml Qt6::Network Qt6::Test Qt6::Sql)
+add_test(NAME assistant_vm COMMAND tst_assistant_vm)
+set_tests_properties(assistant_vm PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

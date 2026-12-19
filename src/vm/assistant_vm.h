@@ -9,6 +9,7 @@
 class MsgSender;
 class QJSEngine;
 class QQmlEngine;
+class TestAssistantVm; // 单测友元：构造"模型忙"状态验证危机判断优先
 
 // AI 助手 facade：把一句话发给大模型，拿回一句回复。
 //
@@ -39,6 +40,10 @@ class AssistantVM : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     // W3 多轮记忆：最近 4 轮 [{role,text}]，只留在内存里，重启不丢档案但丢闲聊。
     Q_PROPERTY(QVariantList memory READ memory NOTIFY memoryChanged)
+    // W2-1：危机话命中后正在等老人回答"要不要叫家人"。QML 据此显示确认条。
+    Q_PROPERTY(bool crisisPending READ crisisPending NOTIFY crisisPendingChanged)
+    // 累计真正发给大模型的请求数（只增）。危机话必须为 0，单测据此验证 ADR-0001。
+    Q_PROPERTY(int sentRequestCount READ sentRequestCount NOTIFY sentRequestCountChanged)
 
 public:
     // C++ 侧与 QML 用的是同一个对象。
@@ -55,6 +60,8 @@ public:
     bool configured() const;
     bool busy() const { return m_busy; }
     QVariantList memory() const { return m_memory; }
+    bool crisisPending() const { return m_crisisPending; }
+    int sentRequestCount() const { return m_sentRequestCount; }
 
     // 保存并持久化；缺项或地址不是 http(s) 时返回 false 并发 commandRejected(bad_ai_config)。
     Q_INVOKABLE bool saveApiConfig(const QString &baseUrl, const QString &apiKey,
@@ -66,6 +73,9 @@ public:
     // W1 文字建计划：本地解析成"意图+槽位"，只返回提案，不写库。
     // QML 显示 confirmText，老人点"确认创建"后才调 PlanVM.createPlan()。
     Q_INVOKABLE QVariantMap parsePlanIntent(const QString &text) const;
+    // W2-1：文字入口在建计划之前先判危机，避免"我摔倒了…叫我女儿八点过来"
+    // 这类带时间的危机话被当成建计划（评审 P0-7）。命中应由 ask() 走呼救流程。
+    Q_INVOKABLE bool isCrisisText(const QString &text) const;
     // 清空最近几轮记忆（不碰陪伴记录 / 档案）。
     Q_INVOKABLE void clearMemory();
 
@@ -75,22 +85,33 @@ signals:
     void configuredChanged();
     void busyChanged();
     void memoryChanged();
+    void crisisPendingChanged();
+    void sentRequestCountChanged();
     void replyReady(const QString &question, const QString &reply);
     void failed(const QString &message);
     void commandRejected(const QString &code, const QString &message);
     void toast(const QString &text);
-    // W2-1：危机话在发模型之前被本地规则拦下。text 是老人原话，reply 是直接念的话术。
-    // 命中这句话不会发给第三方模型（ADR-0001），App 侧据此进入呼救/通知家人流程。
+    // W2-1：危机话在发模型之前被本地规则拦下。text 是老人原话，reply 是"要不要叫家人"的问句。
+    // 命中这句话不会发给第三方模型（ADR-0001），也不会写进记忆。
+    // App 侧据此先问一句；老人回答后才发 crisisConfirmed / crisisCancelled。
     void crisisDetected(const QString &text, const QString &reply);
+    // 老人对"要不要叫家人"的回答：肯定 → 进呼救；否定 → 取消。都只发一次。
+    void crisisConfirmed();
+    void crisisCancelled();
 
 private:
+    friend class ::TestAssistantVm;
     explicit AssistantVM(QObject *parent = nullptr);
     void setBusy(bool busy);
+    void setCrisisPending(bool pending);
     void refreshSystemPrompt();
     void remember(const QString &role, const QString &text);
+    void handleCrisisAnswer(const QString &answer);
 
     MsgSender *m_sender = nullptr;
     bool m_busy = false;
+    bool m_crisisPending = false;
+    int m_sentRequestCount = 0;
     QString m_question;
     QVariantList m_memory;
 };
