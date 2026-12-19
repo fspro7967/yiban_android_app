@@ -20,13 +20,16 @@ struct Phrase {
 bool isCrisis(const QString &text);
 
 // 根据一句话选话术。elderName 为空时用"您"。
-Phrase forInput(const QString &text, const QString &elderName = QString());
+// hasCaregiver=false（没有紧急联系人）时，危机问句改问"要不要打 120"，
+// 不能答应了叫家人却没人管（评审 R-4）。默认 true 保持既有调用兼容。
+Phrase forInput(const QString &text, const QString &elderName = QString(),
+                bool hasCaregiver = true);
 
 // 日常两聊话术（W2 要的"两聊话术"）：按时间/状态取，不重复同一句。
 QStringList dailyPhrases();
 QString dailyPhrase(int index);
 
-// 灯板表情映射（HW2 订阅 VoiceVM.voiceStateForBoard 后直接查这个）。
+// 灯板表情映射（HW2 拿到灯板状态字符串后直接查这个）。
 QString faceForBoard(const QString &state);
 
 // raiseSAfterAlert：告警后把关注等级抬到哪一级（0~3）。

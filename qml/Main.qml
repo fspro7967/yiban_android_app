@@ -243,6 +243,15 @@ ApplicationWindow {
         theme: window.theme
     }
 
+    // R-4：危机话命中后的全局大字确认层（"叫家人/打120" vs "不用"）。
+    // 按钮直接调 AssistantVM.confirmCrisis()/cancelCrisis()，不经过文字判断。
+    CrisisConfirm {
+        id: crisisConfirm
+        objectName: "crisisConfirm"
+        anchors.fill: parent
+        theme: window.theme
+    }
+
     // 底部撤销条：5 秒内可撤销确认/记录/删除；连续操作时由下往上叠放，每条各自可撤销。
     Column {
         id: undoStack
@@ -361,18 +370,20 @@ ApplicationWindow {
         function onToast(text) { toast.show(text) }
         function onCommandRejected(code, message) { toast.show(message) }
 
-        // W2-1：危机话在 AssistantVM 里本地拦下，不发大模型。
-        // 按 B-10：命中后只播报"要不要叫家人"这一句问话，不自动拨号——
-        // 误报（"带来人参""这鞋穿着不舒服"）最多多问一句，不会误拨。
-        // 老人回答"要"→ crisisConfirmed 才进 startSos（5 秒倒计时、可取消）；
-        // 回答"不用"→ crisisCancelled，念一句确认，不拨号。
+        // W2-1/R-4：危机话在 AssistantVM 里本地拦下，不发大模型。
+        // 命中后大字显示问句（全局确认层）+ 播报，不自动拨号——
+        // 误报最多多问一句，不会误拨。老人点"叫家人/打120"或回答"要"→
+        // crisisConfirmed 才进 startSos；点"不用"或回答"不用"→ crisisCancelled。
         function onCrisisDetected(text, reply) {
+            crisisConfirm.show(reply)
             DeviceVM.speak(reply, "sos")
         }
         function onCrisisConfirmed() {
+            crisisConfirm.hide()
             window.startSos()
         }
         function onCrisisCancelled() {
+            crisisConfirm.hide()
             DeviceVM.speak("好的，那我先不叫了，有需要随时喊我。", "sos")
         }
     }

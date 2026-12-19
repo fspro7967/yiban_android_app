@@ -31,6 +31,16 @@ private slots:
     void confirmTimeoutCancelsNoWrite();
     void confirmUnrelatedKeepsWaiting();
     void confirmNoWordWinsOverYes(); // "不对"里含"对"，否定必须先判
+
+    // 三轮复核 R-1~R-4（docs/审计_AG1_611290c_二轮修复复核.md）
+    void r1CrisisFirstInConfirm_data();
+    void r1CrisisFirstInConfirm();       // 等确认时说危机话：先判危机、取消提案、不写库
+    void r2ConfirmNoDoesNotCreate_data();
+    void r2ConfirmNoDoesNotCreate();     // "不行/不好/不确定/疑问/闲话"不建成
+    void r3CrisisAnswer_data();
+    void r3CrisisAnswer();               // 求救别当拒绝、拒绝别当同意、闲话重问
+    void r3CrisisTimeoutReaskThenAuto();
+    void r4CrisisButtonsDirect();        // 按钮不经过文字判断
 };
 
 void TestAssistantVm::initTestCase()
@@ -208,6 +218,160 @@ void TestAssistantVm::confirmNoWordWinsOverYes()
 
     QCOMPARE(cancelled.count(), 1);
     QCOMPARE(confirmed.count(), 0);
+}
+
+// ---- 三轮复核 R-1~R-4 ----
+
+void TestAssistantVm::r1CrisisFirstInConfirm_data()
+{
+    QTest::addColumn<QString>("crisis");
+    QTest::addColumn<QString>("planText");
+    QTest::addColumn<bool>("planOk");
+    QTest::newRow("胸疼") << QStringLiteral("胸口疼，喘不过气")
+                          << QStringLiteral("明天早上八点提醒我吃降压药") << true;
+    QTest::newRow("含好字") << QStringLiteral("我胸口好疼")
+                            << QStringLiteral("明天早上八点提醒我吃降压药") << true;
+    QTest::newRow("摔倒") << QStringLiteral("我摔倒了起不来")
+                          << QStringLiteral("明天早上八点提醒我吃降压药") << true;
+    QTest::newRow("不想活") << QStringLiteral("我不想活了")
+                            << QStringLiteral("明天早上八点提醒我吃降压药") << true;
+    QTest::newRow("coming") << QStringLiteral("快来人啊") << QStringLiteral("明天下午两点提醒我吃药") << true;
+}
+
+void TestAssistantVm::r1CrisisFirstInConfirm()
+{
+    QFETCH(QString, crisis);
+    QFETCH(QString, planText);
+    QFETCH(bool, planOk);
+    Q_UNUSED(planOk);
+    AppCore::instance()->resetStorage();
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy proposed(vm, &AssistantVM::planProposed);
+    QSignalSpy detected(vm, &AssistantVM::crisisDetected);
+    const int before = AppCore::instance()->plans().size();
+
+    // 先进入"等确认建计划"状态。
+    QVERIFY(vm->proposePlan(planText).value(QStringLiteral("ok")).toBool());
+    QVERIFY(vm->confirmPending());
+
+    // 等确认时说危机话：R-1 要求先判危机、取消提案、不写库。
+    vm->ask(crisis);
+
+    QCOMPARE(detected.count(), 1);                          // 危机被识别
+    QVERIFY(vm->crisisPending());                           // 进入危机流程
+    QVERIFY(!vm->confirmPending());                         // 提案被取消
+    QCOMPARE(AppCore::instance()->plans().size(), before);  // 绝不能写库
+    QCOMPARE(vm->sentRequestCount(), 0);
+}
+
+void TestAssistantVm::r2ConfirmNoDoesNotCreate_data()
+{
+    QTest::addColumn<QString>("answer");
+    QTest::newRow("不行") << QStringLiteral("不行");
+    QTest::newRow("不好") << QStringLiteral("不好");
+    QTest::newRow("不可以") << QStringLiteral("不可以");
+    QTest::newRow("不确定") << QStringLiteral("不确定");
+    QTest::newRow("没对") << QStringLiteral("没对");
+    QTest::newRow("改成九点行吗") << QStringLiteral("改成九点行吗");
+    QTest::newRow("应该是晚上八点") << QStringLiteral("应该是晚上八点");
+    QTest::newRow("天气好不好") << QStringLiteral("今天天气好不好");
+    QTest::newRow("女儿是谁") << QStringLiteral("我女儿是谁");
+    QTest::newRow("先别") << QStringLiteral("先别");
+}
+
+void TestAssistantVm::r2ConfirmNoDoesNotCreate()
+{
+    QFETCH(QString, answer);
+    AppCore::instance()->resetStorage();
+    AssistantVM *vm = new AssistantVM(this);
+    const int before = AppCore::instance()->plans().size();
+
+    vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
+    vm->ask(answer);
+
+    // 除"先别"是明确否定（取消）外，其余都应"再问一遍，不写库"。
+    // 共同点：绝不因为含"行/好/对"就把计划建出来。
+    QCOMPARE(AppCore::instance()->plans().size(), before);
+    QCOMPARE(vm->sentRequestCount(), 0);
+}
+
+void TestAssistantVm::r3CrisisAnswer_data()
+{
+    QTest::addColumn<QString>("answer");
+    QTest::addColumn<int>("expectConfirmed"); // 1 进呼救，0 不进（取消或重问）
+    // 这些曾被误判成"拒绝"，实际是求救/同意 → 必须进呼救
+    QTest::newRow("疼死我了") << QStringLiteral("疼死我了") << 1;
+    QTest::newRow("快点") << QStringLiteral("快点") << 1;
+    QTest::newRow("可以") << QStringLiteral("可以") << 1;
+    QTest::newRow("行") << QStringLiteral("行") << 1;
+    QTest::newRow("通知女儿") << QStringLiteral("通知我女儿") << 1;
+    QTest::newRow("没力气") << QStringLiteral("要，我没有力气说话了") << 1;
+    QTest::newRow("家里没人") << QStringLiteral("家里没有人，快来") << 1;
+    // 曾被误判成"同意"进呼救，实际是拒绝/闲话 → 不能进呼救
+    QTest::newRow("别打电话") << QStringLiteral("别打电话") << 0;
+    QTest::newRow("先别打") << QStringLiteral("先别打") << 0;
+    QTest::newRow("好多了") << QStringLiteral("没事，好多了") << 0;
+    QTest::newRow("天气") << QStringLiteral("今天天气好不好") << 0;
+}
+
+void TestAssistantVm::r3CrisisAnswer()
+{
+    QFETCH(QString, answer);
+    QFETCH(int, expectConfirmed);
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy confirmed(vm, &AssistantVM::crisisConfirmed);
+
+    vm->ask(QStringLiteral("我胸口疼，喘不过气"));
+    QCOMPARE(confirmed.count(), 0);
+    vm->ask(answer);
+
+    if (expectConfirmed)
+        QCOMPARE(confirmed.count(), 1);
+    else
+        QCOMPARE(confirmed.count(), 0);
+    QCOMPARE(vm->sentRequestCount(), 0);
+}
+
+void TestAssistantVm::r3CrisisTimeoutReaskThenAuto()
+{
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy detected(vm, &AssistantVM::crisisDetected);
+    QSignalSpy confirmed(vm, &AssistantVM::crisisConfirmed);
+
+    vm->ask(QStringLiteral("我摔倒了"));
+    QCOMPARE(detected.count(), 1);
+
+    // 第一次超时：重问一次，不进呼救。
+    vm->onCrisisTimeout();
+    QCOMPARE(detected.count(), 2);
+    QCOMPARE(confirmed.count(), 0);
+    QVERIFY(vm->crisisPending());
+
+    // 第二次超时：无人答，按评审建议自动进可取消的呼救倒计时。
+    vm->onCrisisTimeout();
+    QCOMPARE(confirmed.count(), 1);
+    QVERIFY(!vm->crisisPending());
+}
+
+void TestAssistantVm::r4CrisisButtonsDirect()
+{
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy confirmed(vm, &AssistantVM::crisisConfirmed);
+    QSignalSpy cancelled(vm, &AssistantVM::crisisCancelled);
+
+    // 点"叫家人"按钮：直接确认。
+    vm->ask(QStringLiteral("我摔倒了"));
+    vm->confirmCrisis();
+    QCOMPARE(confirmed.count(), 1);
+    QVERIFY(!vm->crisisPending());
+
+    // 点"不用"按钮：直接取消，不写库。
+    AssistantVM *vm2 = new AssistantVM(this);
+    QSignalSpy cancelled2(vm2, &AssistantVM::crisisCancelled);
+    vm2->ask(QStringLiteral("我胸口疼"));
+    vm2->cancelCrisis();
+    QCOMPARE(cancelled2.count(), 1);
+    QVERIFY(!vm2->crisisPending());
 }
 
 QTEST_MAIN(TestAssistantVm)

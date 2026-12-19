@@ -92,6 +92,9 @@ public:
     Q_INVOKABLE void confirmPlan();
     // W1-5：取消——清掉确认态、数据不变，发 planCancelled("好的，那就不改了")。
     Q_INVOKABLE void cancelPlan();
+    // R-4：全局危机确认层的两个按钮，不经过文字判断直接决断。
+    Q_INVOKABLE void confirmCrisis();   // 点"叫家人/打120" → 进呼救
+    Q_INVOKABLE void cancelCrisis();    // 点"不用" → 取消
     // 清空最近几轮记忆（不碰陪伴记录 / 档案）。
     Q_INVOKABLE void clearMemory();
 
@@ -134,17 +137,23 @@ private:
     void refreshSystemPrompt();
     void remember(const QString &role, const QString &text);
     void handleCrisisAnswer(const QString &answer);
+    void resolveCrisis(int verdict);     // R-4：按决断结果进呼救/取消/（不用）留待重问
+    void reaskCrisis();                  // R-3：听不懂/第一次超时时重问一次
+    void onCrisisTimeout();              // R-3：无人回答的超时处理（重问→自动进倒计时）
     // W1-5：等确认时下一句先到这里判断（否定词优先），不写库就不发模型。
     void handleConfirmAnswer(const QString &answer);
     void onConfirmTimeout();
 
     MsgSender *m_sender = nullptr;
     QTimer *m_confirmTimer = nullptr;   // W1-5：10 秒没回应自动取消
+    QTimer *m_crisisTimer = nullptr;    // R-3：危机问句无人回答的超时追问
     bool m_busy = false;
     bool m_crisisPending = false;
+    bool m_crisisAskedOnce = false;     // R-3：是否已经重问过一次
     bool m_confirmPending = false;
     int m_sentRequestCount = 0;
     QString m_question;
+    QString m_lastCrisisText;           // R-3：重问时复用的危机原话（不进记忆/不发模型）
     QVariantList m_memory;
     QVariantMap m_pendingPlan;           // W1-5：待确认提案，确认前绝不写库
 };

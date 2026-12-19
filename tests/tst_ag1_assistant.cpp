@@ -275,6 +275,28 @@ void TestAg1Assistant::crisisWordListHasPositivesAndNegatives()
     for (const QString &text : mustHit)
         QVERIFY2(CarePhrase::isCrisis(text), qPrintable(QStringLiteral("危机话漏检：") + text));
 
+    // R-5（三轮复核）：报告点名的漏报，原话会发给第三方模型，必须拦下。
+    // 每类给 5 种以上不同说法，避免照抄单条例句。
+    const QStringList r5MustHit {
+        // 摔倒
+        QStringLiteral("我摔倒在厕所了"), QStringLiteral("我摔了"), QStringLiteral("滑倒了"),
+        QStringLiteral("我跌倒了"), QStringLiteral("我摔在地板上"),
+        // 胸口 / 呼吸
+        QStringLiteral("胸闷"), QStringLiteral("喘不上来气"), QStringLiteral("透不过气"),
+        QStringLiteral("我胸口闷得慌"), QStringLiteral("喘不过气来"),
+        // 误服 / 轻生
+        QStringLiteral("我吃错药了"), QStringLiteral("我把安眠药全吃了"), QStringLiteral("我想死"),
+        QStringLiteral("我不想活了"), QStringLiteral("我活不下去了"),
+        // 其他危象
+        QStringLiteral("我动不了了"), QStringLiteral("我昏倒了"), QStringLiteral("我中风了"),
+        QStringLiteral("叫救护车"), QStringLiteral("煤气漏了"), QStringLiteral("吐血了"),
+        QStringLiteral("快来人"), QStringLiteral("来人啊"),
+        // 新引入漏报：排除词只在紧挨时生效，句中有胸口/坐不该整句放行
+        QStringLiteral("我不舒服，坐着也不行"), QStringLiteral("我胸口不舒服，坐着喘")
+    };
+    for (const QString &text : r5MustHit)
+        QVERIFY2(CarePhrase::isCrisis(text), qPrintable(QStringLiteral("R-5 危机话漏检：") + text));
+
     // 上一版误报、这次必须放行的日常话（"最多多问一句，不自动拨号"）。
     const QStringList mustNotHit {
         QStringLiteral("这鞋穿着不舒服"), QStringLiteral("带来人参"),
@@ -283,6 +305,15 @@ void TestAg1Assistant::crisisWordListHasPositivesAndNegatives()
     };
     for (const QString &text : mustNotHit)
         QVERIFY2(!CarePhrase::isCrisis(text), qPrintable(QStringLiteral("日常话误判危机：") + text));
+
+    // R-5 新引入误报：止疼药/头疼粉/心疼孙子，以及提醒吃药不能问"要不要叫家人"。
+    const QStringList r5MustNotHit {
+        QStringLiteral("每天早上八点提醒我吃止疼药"), QStringLiteral("我心疼孙子"),
+        QStringLiteral("头疼粉放哪了"), QStringLiteral("这双鞋穿着不舒服"),
+        QStringLiteral("我没有不舒服"), QStringLiteral("今天天气好不好")
+    };
+    for (const QString &text : r5MustNotHit)
+        QVERIFY2(!CarePhrase::isCrisis(text), qPrintable(QStringLiteral("R-5 日常话误判危机：") + text));
 }
 
 void TestAg1Assistant::weeklySynonymsAndMultipleDays()
