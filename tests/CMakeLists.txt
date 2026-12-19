@@ -218,3 +218,16 @@ add_test(NAME assistant_vm COMMAND tst_assistant_vm)
 # W1-5 确认流程会写库做断言，隔离到构建目录，绝不碰用户 %APPDATA% 的真实数据。
 set_tests_properties(assistant_vm PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;YIBAN_APP_DB=${CMAKE_CURRENT_BINARY_DIR}/tst_assistant_vm.sqlite")
+
+# AG2 · S4：唤醒词/呼救词的纯逻辑（不依赖 sherpa / Android）。
+# 锁的是"哪句话该进 SOS"：KWS 的显示词要精确匹配，整句里出现才算。
+qt_add_executable(tst_kws
+    tst_kws.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/kws_logic.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/kws_logic.h
+)
+target_include_directories(tst_kws PRIVATE ${CMAKE_SOURCE_DIR}/src/voice)
+target_link_libraries(tst_kws PRIVATE Qt6::Core Qt6::Test)
+
+add_test(NAME kws_logic COMMAND tst_kws)
+set_tests_properties(kws_logic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

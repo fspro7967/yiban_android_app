@@ -9,24 +9,25 @@
 把「模型能不能跑通」和「App 怎么调它」拆开，先证明前者，再解决后者。
 这三个脚本跑出来的行为，就是 `VoiceVM` 要复现的行为。
 
-接口规范见 `docs/端上接口规范_v1.1.md`。
+App 侧接口见 `src/vm/voice_vm.h`（语音门面）和 `src/voice/voice_engine.h`（引擎抽象）。
 
 ## 和现有代码的关系（先看这段，避免重复造）
 
-仓库里**已经有两条语音实现了**：
+> 2026-12-14 按 [PR #17 审计报告](../../docs/审计_PR17_唤醒词KWS.md) 校正，12-15 按 [PR #18 审计报告](https://github.com/fspro7967/yiban_android_app/blob/cbc2de0952c99331abab415f780f5884c672ea37/docs/%E5%AE%A1%E8%AE%A1_PR18_%E5%94%A4%E9%86%92%E8%AF%8D%E6%8E%A5%E7%BA%BF.md) 更新进度。原表把识别写成 WhisperManager，
+> 这是错的（提交 `fb9f0dc` 的说明也写错了）：WhisperManager 没有编进 CMake，而且 `language` 写死为 `"en"`。
 
 | 能力 | 现状（代码位置） | 结论 |
 |---|---|---|
-| **合成 TTS** | `SpeechSynthesizer`（sherpa-onnx + vits-icefall-zh-aishell3，离线）→ `AlarmTts` 播提醒 | 已有，**不要重写** |
-| **识别 ASR** | `WhisperManager`（third_party/whisper.cpp）→ `transcriptionReady(text)` | 已有，**不要重写** |
-| **唤醒词 KWS** | **没有**（全仓库搜不到 kws / 唤醒词实现） | **这才是 AG2 真正缺的一块** |
-| **语音门面** | **没有** `voice_vm` | 本 PR 补的骨架 |
-| **前台服务保活** | 只有响铃用的 `AlarmService`，没有监听用的 | W3 要补 |
+| **合成 TTS** | `SpeechSynthesizer`（sherpa-onnx + vits-icefall-zh-aishell3，离线）→ `AlarmTts` 预渲染到点播报；其他播报走系统 TTS（`DeviceVM::doSpeak`） | 已有，**不要重写** |
+| **识别 ASR** | 系统 `SpeechRecognizer`（B2-9，`YibanPlatform.startListening` / `Platform::startVoiceListening`），3 秒超时；**只用于提醒页的语音确认**，结果由 `DeviceVM::onVoiceResult` 独占 | 已有，但**还不能给对话用**：唤醒后的整句识别需要按调用方分发结果（#17 审计 P1-1） |
+| **唤醒词 KWS** | ✅ `src/voice/kws_engine.*` + `AudioCapture.java`（PR #17 已合）；PR #18（待合）：接线、模型进 assets、设置页开关，真机已能喊醒 | #18 还有必改项没做完 |
+| **语音门面** | ✅ `src/vm/voice_vm.*`（PR #14/#15 已合），引擎工厂在 main 上返回 `NullEngine`，PR #18 在 Android 上换成 `KwsEngine` | 已有 |
+| **前台服务保活** | 现有 `AlarmService`（mediaPlayback）、`ConnectionService`（connectedDevice）；**没有麦克风类** | W3 要补 `ListenService`（microphone） |
 
 所以这份 PR 的定位要改：
 
 - `kws_demo.py` + 这一层的 KWS 接入 = **主交付**（S4 的"全天候监听"完全依赖它）
-- `asr_demo.py` 是**对照验证**用的：确认 paraformer 和我们已有的 whisper 在中文短句上谁更好；
+- `asr_demo.py` 是**对照验证**用的：确认 paraformer 和仓库里的 whisper（未编进工程）在中文短句上谁更好；
   更准的那个才该进 `VoiceVM`（这是选型依据，不是替代品）
 - `tts_demo.py` 同理：现有 vits-icefall-zh-aishell3 已经能用，只有当 S5 的"2 男 2 女"过不了时
   才考虑换 vits-zh-ll
@@ -76,7 +77,8 @@ python selftest.py
 | 合成 | vits-zh-ll | 116 MB | `csukuangfj/sherpa-onnx-vits-zh-ll` |
 | 唤醒词 | kws-zipformer-wenetspeech-3.3M (mobile) | 15 MB | sherpa-onnx `kws-models` release |
 
-**都不进 git。** 仓库里只放 `download_models.py`。
+原型用的模型**都不进 git**，这里只放 `download_models.py`。
+例外：App 端要打包的 KWS 模型（约 4.7 MB）由 PR #18 放进 `android/assets/models/`。
 
 ## ⚠️ 打包进 APK 是个必须现在决定的问题
 
@@ -109,6 +111,17 @@ j iù m ìng              @救命
 左边是**拼音音素**（按模型 `tokens.txt` 的写法，声母韵母分开），右边 `@` 后面是给人看的字。
 阈值 `keywords_threshold`：太严（真人说话认不出）调小到 0.05，太松（没喊也醒）调大到 0.3。
 
+App 端（PR #17、#18）的词表是模型目录里的 `keywords.txt`，要注意四点（前三点见 #17 审计 P0-1、P0-4、P2-3）：
+
+- **呼救词要单独设更严的阈值**（`tokens :boost #threshold @显示词`，语法以所用 sherpa 版本为准），
+  只用连喊两遍的“救命救命”，不要放单次“救命”；新增呼救词还要同时加进 `src/voice/kws_logic.cpp`，
+  否则会被当成普通唤醒词；
+- 官方模型包里没有现成的 `keywords.txt`，要用 sherpa 的 `text2token` 按 `tokens.txt` 生成；
+- 可取消的呼救确认做好之前（#18 审计 A-1），assets 的词表**只放“小伴小伴”**，不要把 `kws_keywords.txt` 整个拷过去：
+  里面的呼救词命中后会直接打电话、发短信；
+- 同一个模型的官方示例参数是 `num_threads=1、keywords_score=3.0、keywords_threshold=0.1`，
+  调阈值之前先对齐这组参数。0.25 和 0.05 的对比实验目前还没有记录，补跑后写进下面的“已验证”表。
+
 ## 已验证的（2026-12-11，本机实测）
 
 | 项 | 做法 | 结果 |
@@ -129,12 +142,15 @@ j iù m ìng              @救命
 
 ## 下一步（按顺序）
 
-1. **`src/vm/voice_vm.{h,cpp}`**：把 ASR + KWS 的行为搬成 Qt 类，接口按 §3.1
-   （`utteranceRecognized` / `sosWordHeard` / `state`），
-   在 `CMakeLists.txt` 的 `VM_SOURCES` 里加两行
-2. **打包模型**：先定上面的 A/B/C 方案，再做 `assets` 或下载器
-3. **前台服务**（W3）：`ListenService`，保证灭屏后 KWS 不被系统挂起
-4. **TTS 要不要换**：先让 B2 判断系统 TTS 能不能过 S5 的验收；过不了再接 vits
+1. ✅ **`src/vm/voice_vm.{h,cpp}`**：语音门面（`utteranceRecognized` / `sosWordHeard` / `state`），PR #14/#15 已合
+2. ✅ **KWS 引擎 + 麦克风采集**：PR #17 已合
+3. 🟡 **接线第一批**：PR #18，KWS 模型进 assets、后台加载、Platform 层开关麦克风、“叫一声就应”开关和告知。
+   真机已能喊醒；A-1、A-2、A-3、A-4、A-6 还没全部改完
+4. **唤醒后听一句**：先停采集，再起 SpeechRecognizer，结果交给 VoiceVM，完成后恢复采集（#17 审计 P1-1）。
+   ASR/TTS 模型怎么打包，仍要先定上面的 A/B/C 方案
+5. **前台服务**（W3）：`ListenService`，`foregroundServiceType=microphone` + `FOREGROUND_SERVICE_MICROPHONE`，
+   只能在前台启动。注意：灭屏后如果没有这个服务，AudioRecord **不会报错，只会收到静音**（#17 审计 P1-3）
+6. **TTS 要不要换**：先让 B2 判断系统 TTS 能不能过 S5 的验收；过不了再接 vits
 
 ## 本仓库的实际构建要求（不看别人的配置文档）
 
