@@ -13,6 +13,7 @@ ReminderVM::ReminderVM(QObject *parent)
     connect(core, &AppCore::occurrencesChanged, this, &ReminderVM::currentChanged);
     connect(core, &AppCore::currentChanged, this, &ReminderVM::currentChanged);
     connect(core, &AppCore::nowChanged, this, &ReminderVM::nowChanged);
+    connect(core, &AppCore::activeOccurrenceChanged, this, &ReminderVM::activeOccurrenceChanged);
     connect(core, &AppCore::reminderDue, this, &ReminderVM::reminderDue);
     connect(core, &AppCore::toast, this, &ReminderVM::toast);
     connect(core, &AppCore::escalationChanged, this, &ReminderVM::escalationChanged);
@@ -24,6 +25,11 @@ ReminderVM::ReminderVM(QObject *parent)
 QVariantList ReminderVM::today() const
 {
     return AppCore::instance()->occurrencesToday();
+}
+
+qint64 ReminderVM::activeOccurrenceId() const
+{
+    return AppCore::instance()->activeOccurrenceId();
 }
 
 QVariantMap ReminderVM::current() const

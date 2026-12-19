@@ -75,3 +75,6 @@ caremate_hardware
 
 # 插件日志缓存
 .dsh-mattskillsdeck-cache/
+
+# Local Wi-Fi demo pairing key
+wifi_pair.h

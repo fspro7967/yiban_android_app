@@ -238,6 +238,7 @@ ApplicationWindow {
     // 紧急呼救 5 秒确认
     CallScreen {
         id: callScreen
+        onActiveChanged: window.syncReminder()
         objectName: "callScreen"
         anchors.fill: parent
         theme: window.theme
@@ -290,32 +291,23 @@ ApplicationWindow {
         function onToast(text) { toast.show(text) }
         function onCommandRejected(code, message) { toast.show(message) }
 
-        function onReminderDue(occurrence) {
-            if (reminderScreen.active || callScreen.active)
-                return
-            reminderScreen.open(occurrence)
-        }
+        function onActiveOccurrenceChanged(id) { window.syncReminder() }
     }
 
-    // App 被杀（force-stop、系统回收）再打开时，已经弹过、还在等确认的提醒不会再发 reminderDue。
-    // 启动后把它重新盖上来；倒计时读 AppCore 记下的 notifiedAtTs，从剩余时间接着走，不从头算。
-    function resumePendingReminder() {
-        if (reminderScreen.active || callScreen.active)
-            return
-        var list = ReminderVM.today
-        for (var i = 0; i < list.length; ++i) {
-            // 暂停中的"已在响"提醒仍是 notified，但暂停期间不该弹（附录 A.4）。
-            if (list[i].state === "notified" && !list[i].paused) {
-                reminderScreen.open(list[i])
-                return
-            }
+    function syncReminder() {
+        var id = ReminderVM.activeOccurrenceId
+        if (reminderScreen.active && (callScreen.active || !id || reminderScreen.occ.occurrenceId !== id)) {
+            DeviceVM.stopSpeaking()
+            reminderScreen.close()
         }
+        if (!callScreen.active && id && !reminderScreen.active)
+            reminderScreen.open(ReminderVM.current)
     }
 
     Timer {
         interval: 800
         running: true
-        onTriggered: window.resumePendingReminder()
+        onTriggered: window.syncReminder()
     }
 
     Connections {

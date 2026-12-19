@@ -178,3 +178,26 @@ target_link_libraries(tst_kws PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME kws_logic COMMAND tst_kws)
 set_tests_properties(kws_logic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+if(YIBAN_WIFI_BOARD AND NOT TARGET Qt6::HttpServer)
+    find_package(Qt6 QUIET COMPONENTS HttpServer)
+endif()
+if(YIBAN_WIFI_BOARD AND TARGET Qt6::HttpServer)
+    qt_add_executable(tst_wifi tst_wifi.cpp
+        ../src/comm/device_link.cpp ../src/comm/wifi_link.cpp)
+    target_include_directories(tst_wifi PRIVATE ../src/comm)
+    target_compile_definitions(tst_wifi PRIVATE YIBAN_WIFI_TEST)
+    target_link_libraries(tst_wifi PRIVATE Qt6::Core Qt6::Network Qt6::HttpServer Qt6::Test)
+    add_test(NAME wifi_board COMMAND tst_wifi)
+
+    qt_add_executable(tst_board_flow tst_board_flow.cpp
+        ../src/vm/app_core.cpp ../src/vm/reminder_vm.cpp ../src/vm/board_vm.cpp
+        ../src/comm/device_link.cpp ../src/comm/wifi_link.cpp)
+    target_include_directories(tst_board_flow PRIVATE ../src/vm ../src/comm ../src/platform)
+    target_compile_definitions(tst_board_flow PRIVATE YIBAN_WIFI_TEST YIBAN_WIFI_BOARD YIBAN_NO_BLUETOOTH)
+    target_link_libraries(tst_board_flow PRIVATE Qt6::Core Qt6::Qml Qt6::Sql
+        Qt6::Network Qt6::HttpServer Qt6::Test)
+    add_test(NAME board_flow COMMAND tst_board_flow)
+    set_tests_properties(board_flow PROPERTIES ENVIRONMENT
+        "YIBAN_APP_DB=${CMAKE_CURRENT_BINARY_DIR}/tst_board_flow.sqlite")
+endif()

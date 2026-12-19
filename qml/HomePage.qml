@@ -223,11 +223,13 @@ Item {
                     id: devicePill
                     objectName: "homeDeviceStatus"
                     readonly property string link: BoardVM.linkState
-                    tone: BoardVM.ready ? "ok"
+                    readonly property bool allReady: BoardVM.ready && (!BoardVM.wifiMode || BoardVM.panelReady)
+                    tone: allReady ? "ok"
                         : link === "unsupported" ? "warn"
                         : "neutral"
-                    iconName: BoardVM.ready ? "check" : link === "unsupported" ? "alert" : "cloudOff"
-                    text: BoardVM.ready ? "设备已连接"
+                    iconName: allReady ? "check" : link === "unsupported" ? "alert" : "cloudOff"
+                    text: BoardVM.wifiMode ? BoardVM.statusText
+                        : BoardVM.ready ? "设备已连接"
                         : link === "unsupported" ? "设备异常"
                         : BoardVM.bound && (link === "connecting" || link === "discovering") ? "设备连接中"
                         : BoardVM.bound ? "设备未连接"
@@ -254,6 +256,28 @@ Item {
                         : "立即同步"
                     onClicked: SyncVM.retrySync()
                 }
+            }
+            AppText {
+                Layout.fillWidth: true
+                visible: BoardVM.emulatorBuild
+                theme: page.theme
+                role: "label"
+                color: page.theme.inkSoft
+                wrapMode: Text.Wrap
+                readonly property var radar: BoardVM.presence
+                text: radar.present === undefined ? "等待雷达数据"
+                    : !radar.present ? "雷达未检测到人"
+                    : "雷达  " + (radar.moving ? "活动中" : "静止 " + radar.still_s + " 秒")
+                      + (radar.dist_cm > 0 ? "  ·  " + radar.dist_cm + " 厘米" : "")
+            }
+            AppButton {
+                Layout.fillWidth: true
+                Layout.preferredHeight: page.theme.touch
+                visible: BoardVM.emulatorBuild && BoardVM.panelReady && BoardVM.ready
+                theme: page.theme
+                kind: "secondary"
+                text: BoardVM.demoEnabled ? "停止联动演示" : "开始联动演示"
+                onClicked: BoardVM.setDemo(!BoardVM.demoEnabled)
             }
         }
 

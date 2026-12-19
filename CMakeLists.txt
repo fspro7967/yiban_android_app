@@ -283,6 +283,18 @@ if(NOT YIBAN_SKIP_BLE)
     set(YIBAN_BLUETOOTH_LIB Qt${QT_VERSION_MAJOR}::Bluetooth)
 endif()
 
+# Local demo builds pair the phone with the S3 on the phone hotspot.
+option(YIBAN_WIFI_BOARD "Use phone hotspot HTTP instead of BLE for the board" ON)
+if(YIBAN_WIFI_BOARD AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/comm/wifi_pair.h")
+    find_package(Qt6 REQUIRED COMPONENTS HttpServer)
+    target_sources(yiban_android_app PRIVATE src/comm/wifi_link.cpp src/comm/wifi_link.h)
+    target_link_libraries(yiban_android_app PRIVATE Qt6::HttpServer)
+    target_compile_definitions(yiban_android_app PRIVATE YIBAN_WIFI_BOARD)
+    message(STATUS "Board transport: Wi-Fi HTTP")
+else()
+    message(STATUS "Board transport: BLE (Wi-Fi disabled or wifi_pair.h absent)")
+endif()
+
 target_link_libraries(yiban_android_app PRIVATE
     Qt${QT_VERSION_MAJOR}::Quick
     Qt${QT_VERSION_MAJOR}::Qml

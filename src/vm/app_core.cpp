@@ -1,4 +1,6 @@
 #include "app_core.h"
+#include <optional>
+#include <tuple>
 
 #include <QDateTime>
 #include <QTime>
@@ -330,7 +332,7 @@ void AppCore::seedDemo()
     }
 
     emit plansChanged();
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
     emit recordsChanged();
     emit profileChanged();
@@ -404,6 +406,11 @@ void AppCore::applySnapshot(const DataSnapshot &data)
 
     // 从目标数据域的 occurrence 重建今天清单，避免两个域 id 相同导致状态串味。
     m_occurrences.clear();
+    // 两个数据域可能复用相同编号。先撤销旧目标，避免旧回执操作新数据。
+    if (m_activeOccurrenceId) {
+        m_activeOccurrenceId = 0;
+        emit activeOccurrenceChanged(0);
+    }
     rebuildTodayFrom(data.occurrences);
 
     emit plansChanged();
@@ -638,7 +645,7 @@ void AppCore::onTick()
     }
 
     if (changed) {
-        emit occurrencesChanged();
+        publishOccurrences();
         emit currentChanged();
     }
 }
@@ -735,7 +742,7 @@ void AppCore::rebuildTodayFrom(const QVariantList &source)
     }
     // 暂停期内新建/重排出来的提醒同样要打 paused，不然会照常弹。
     applyPauseWindow();
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
 }
 
@@ -951,6 +958,40 @@ QVariantMap AppCore::nextUpcomingOccurrence() const
     return out;
 }
 
+// 先确定本轮可操作的唯一提醒，再通知首页、全屏和外设板。
+void AppCore::publishOccurrences()
+{
+    using Key = std::tuple<int, qint64, qint64, qint64>;
+    std::optional<Key> best;
+    for (const auto &entry : std::as_const(m_occurrences)) {
+        const auto occ = entry.toMap();
+        if (occ.value("paused").toBool()) continue;
+        const auto id = occ.value("occurrenceId").toLongLong();
+        const auto due = occ.value("dueTs").toLongLong();
+        const auto state = occ.value("state").toString();
+        const bool current = id == m_activeOccurrenceId;
+        int rank;
+        if (state == "notified") {
+            rank = current ? 0 : 1;
+        } else if (state == "escalated") {
+            // 已让位的升级提醒只有在原有效期内才能重新成为当前提醒。
+            if (!current && m_nowMs > due + occ.value("windowMin").toLongLong() * 60000)
+                continue;
+            rank = current ? 2 : 3;
+        } else {
+            continue;
+        }
+        Key key{rank, occ.value("notifiedAtTs").toLongLong(), due, id};
+        if (!best || key < *best) best = key;
+    }
+    const auto selected = best ? std::get<3>(*best) : 0;
+    if (selected != m_activeOccurrenceId) {
+        m_activeOccurrenceId = selected;
+        emit activeOccurrenceChanged(selected);
+    }
+    emit occurrencesChanged();
+}
+
 QVariantMap AppCore::currentOccurrence() const
 {
     if (m_occurrences.isEmpty())
@@ -963,6 +1004,8 @@ QVariantMap AppCore::currentOccurrence() const
 
     for (const QVariant &entry : m_occurrences) {
         QVariantMap occ = entry.toMap();
+        if (m_activeOccurrenceId && occ.value("occurrenceId").toLongLong() != m_activeOccurrenceId)
+            continue;
         // 暂停中的提醒不能占着首页"下一条"：否则会出现"暂停中"横幅和
         // "该做了"大卡同时存在的矛盾画面。
         if (occ.value(QStringLiteral("paused")).toBool())
@@ -1211,7 +1254,7 @@ bool AppCore::confirm(qint64 occurrenceId, QString *error)
     appendEvent(occurrenceId, QStringLiteral("confirm"), QString());
     logOperation(QStringLiteral("提醒"), QStringLiteral("确认完成：%1").arg(occurrenceLabel(occ)));
 
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
     emit toast(QStringLiteral("已记下：%1 %2").arg(time, title));
     return true;
@@ -1256,7 +1299,7 @@ bool AppCore::snooze(qint64 occurrenceId, QString *error)
                  QStringLiteral("推迟 %1 分钟（第 %2 次）：%3")
                      .arg(kSnoozeMinutes).arg(used + 1).arg(occurrenceLabel(occ)));
 
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
     emit toast(QStringLiteral("好的，%1 分钟后再提醒你").arg(kSnoozeMinutes));
     return true;
@@ -1307,7 +1350,7 @@ bool AppCore::undoOccurrence(qint64 occurrenceId, QString *error)
                                                             : QStringLiteral("待确认"),
                           occurrenceLabel(occ)));
 
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
     emit toast(QStringLiteral("已撤销"));
     return true;
@@ -1339,7 +1382,7 @@ bool AppCore::escalate(qint64 occurrenceId, QString *error)
                      .arg(m_caregiverName.isEmpty() ? QStringLiteral("家人") : m_caregiverName,
                           occurrenceLabel(occ)));
 
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
     emit toast(QStringLiteral("已通知 %1：%2 还没有确认")
                    .arg(m_caregiverName, occ.value(QStringLiteral("title")).toString()));
@@ -1375,7 +1418,7 @@ void AppCore::triggerDemoReminder()
     if (target == 0)
         return;
     fireDue(target);
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
 }
 
@@ -1564,7 +1607,7 @@ bool AppCore::updatePlan(qint64 planId, const QVariantMap &plan, QString *error)
                  QStringLiteral("修改提醒：%1 %2")
                      .arg(planLabel(stored),
                           repeatTextFor(stored.value(QStringLiteral("rule")).toMap())));
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
     emit plansChanged();
     return true;
@@ -1946,7 +1989,7 @@ bool AppCore::pauseUntil(qint64 untilMs)
                      .arg(QDateTime::fromMSecsSinceEpoch(untilMs)
                               .toString(QStringLiteral("MM-dd HH:mm"))));
     emit pausedChanged();
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
     schedulePersist();
     return true;
@@ -1973,7 +2016,7 @@ bool AppCore::resumeReminders()
 
     logOperation(QStringLiteral("提醒"), QStringLiteral("恢复提醒"));
     emit pausedChanged();
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
     schedulePersist();
     return true;
@@ -2457,7 +2500,7 @@ void AppCore::markPlanCreated(qint64 localPlanId, qint64 serverPlanId, qint64 re
     logOperation(QStringLiteral("计划"),
                  QStringLiteral("计划已上传：%1（编号 %2）").arg(planLabel(plan)).arg(serverPlanId));
     emit plansChanged();
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
     emit eventsChanged(); // 挂在这条计划上的事件现在可以传了
 }
@@ -2514,7 +2557,7 @@ void AppCore::reconcileServerPlans(const QList<qint64> &serverPlanIds)
     m_day = clockToday();
     rebuildToday();
     emit plansChanged();
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
 }
 
@@ -2616,7 +2659,7 @@ void AppCore::applyServerOccurrences(const QVariantList &serverOccurrences)
     if (!changed)
         return;
     rebuildToday();
-    emit occurrencesChanged();
+    publishOccurrences();
     emit currentChanged();
 }
 
@@ -2973,5 +3016,5 @@ void AppCore::resetStorage()
     emit recordsChanged();
     emit profileChanged();
     emit pausedChanged();
-    emit occurrencesChanged();
+    publishOccurrences();
 }
