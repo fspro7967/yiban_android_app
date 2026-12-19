@@ -1,6 +1,7 @@
 #pragma once
 #include "device_link.h"
 #include <QHttpServer>
+#include <functional>
 #include <QTimer>
 #include <QTcpServer>
 #include <QVariantList>
@@ -15,6 +16,8 @@ class WifiLink : public DeviceLink {
     Q_OBJECT
 public:
     explicit WifiLink(QObject *parent = nullptr);
+    // 返回空串表示 AppCore 已接受本次按键，否则返回错误码。
+    std::function<QString(const QJsonObject &)> handleAck;
     void resume();
     void forget();
     bool isUp() const override { return online; }
@@ -38,6 +41,7 @@ public:
     void stopScan() {}
     void connectDevice(const QString &) {}
 signals:
+    void radarExpired();
     void stateChanged();
     void countersChanged();
     void detailChanged();

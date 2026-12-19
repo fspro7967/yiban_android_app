@@ -138,14 +138,12 @@ Item {
         if (!occ)
             return
         ReminderVM.confirm(occ.occurrenceId)
-        close()
     }
 
     function snooze() {
         if (!occ)
             return
         ReminderVM.snooze(occ.occurrenceId)
-        close()
     }
 
     property Connections escalationWatcher: Connections {

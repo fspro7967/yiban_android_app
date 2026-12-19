@@ -11,7 +11,7 @@ BoardLinkProtocol、caremate_hardware/agent/硬件设计路线.md §2.3 一致�
 用法：
   python3 tools/fake_board.py                       # 默认叫 YibanBoard，跑 120 秒
   python3 tools/fake_board.py --name BoardB --seconds 300
-  python3 tools/fake_board.py --ack 12000000881     # 订阅后 5 秒发一条板子确认
+  python3 tools/fake_board.py --ack 12000000881     # 仅当编号仍为当前可操作提醒时确认
   python3 tools/fake_board.py --alarm               # 订阅后 5 秒发一条板子呼救
   python3 tools/fake_board.py --script 3:ack:12000000881,8:alarm   # 定时连发，测幂等
 
@@ -157,7 +157,7 @@ def main():
     parser.add_argument('--name', default='YibanBoard', help='广播名；多板联调用不同名字区分')
     parser.add_argument('--instance', default='', help='D-Bus 路径后缀，如 b；同机跑多实例时用')
     parser.add_argument('--seconds', type=int, default=120, help='运行时长（秒），默认 120')
-    parser.add_argument('--ack', type=int, help='订阅后 5 秒发一条 home/ack/<device>（ occurrence id）')
+    parser.add_argument('--ack', type=int, help='订阅后 5 秒发一条 home/ack/<device>（需与当前下发的非零 occurrence_id 一致）')
     parser.add_argument('--alarm', action='store_true', help='订阅后 5 秒发一条 home/alarm')
     parser.add_argument('--script', help='定时脚本：3:ack:881,8:alarm（秒:类型:occurrence id）')
     args = parser.parse_args()

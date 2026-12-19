@@ -223,11 +223,12 @@ Item {
                     id: devicePill
                     objectName: "homeDeviceStatus"
                     readonly property string link: BoardVM.linkState
-                    tone: BoardVM.ready ? "ok"
+                    readonly property bool allReady: BoardVM.ready && (!BoardVM.wifiMode || BoardVM.panelReady)
+                    tone: allReady ? "ok"
                         : link === "unsupported" ? "warn"
                         : "neutral"
-                    iconName: BoardVM.ready ? "check" : link === "unsupported" ? "alert" : "cloudOff"
-                    text: BoardVM.emulatorBuild ? BoardVM.statusText
+                    iconName: allReady ? "check" : link === "unsupported" ? "alert" : "cloudOff"
+                    text: BoardVM.wifiMode ? BoardVM.statusText
                         : BoardVM.ready ? "设备已连接"
                         : link === "unsupported" ? "设备异常"
                         : BoardVM.bound && (link === "connecting" || link === "discovering") ? "设备连接中"

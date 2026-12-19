@@ -8,12 +8,14 @@ class TestWifi : public QObject {
 private slots:
     void hotspot() {
         WifiLink link;
+        link.handleAck = [](const QJsonObject &) { return QString(); };
         link.resume();
         QVERIFY(link.bound());
         QNetworkAccessManager net;
         net.setProxy(QNetworkProxy::NoProxy);
         QJsonObject result;
         auto call = [&](QString path, QJsonObject body = {}, bool key = true, bool panel = false) {
+            QTest::qWait(60); // stay below the production request limit
             QNetworkRequest req(QUrl(QString("http://127.0.0.1:%1/home/").arg(link.testPort()) + path));
             req.setTransferTimeout(2000);
             if (key) req.setRawHeader("X-Board-Key", BOARD_PAIR_KEY);
@@ -28,6 +30,7 @@ private slots:
             r->deleteLater();
             return r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         };
+        QCOMPARE(call("presence", {{"padding", QString(5000, 'x')}}, false),413);
         QCOMPARE(call("display", {}, false),403);
         QCOMPARE(call("display", {}, true, true),200);
         QVERIFY(link.panelUp());
@@ -67,7 +70,10 @@ private slots:
         auto show = [&](QString state, QString color) {
             return link.send("home/reminder/S3",{{"occurrence_id",id},{"state",state},{"light_color",color}});
         };
+        link.setDemo(true);
+        QVERIFY(link.demoEnabled());
         QVERIFY(show("notified","yellow"));
+        QVERIFY(!link.demoEnabled());
         QCOMPARE(call("display"),200);
         QCOMPARE(result.value("occurrence_id").toInteger(),id);
         QCOMPARE(result.value("color").toString(),"yellow");
@@ -80,6 +86,7 @@ private slots:
         QVERIFY(show("snoozed","breath"));
         QCOMPARE(call("display"),200);
         QCOMPARE(result.value("mode").toString(),"breath");
+        QCOMPARE(result.value("occurrence_id").toInteger(), 0);
         QVERIFY(show("escalated","red"));
         QCOMPARE(call("display"),200);
         QCOMPARE(result.value("color").toString(),"red");

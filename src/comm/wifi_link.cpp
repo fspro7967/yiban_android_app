@@ -3,6 +3,7 @@
 #include "wifi_pair.h"
 #endif
 #include <QJsonDocument>
+#include <QHttpServerConfiguration>
 #include <QUuid>
 
 namespace {
@@ -14,7 +15,10 @@ QString revision() { return QUuid::createUuid().toString(QUuid::WithoutBraces); 
 
 bool WifiLink::authorized(const QHttpServerRequest &req) const
 {
-    return listener.isListening() && req.value("X-Board-Key") == BOARD_PAIR_KEY;
+    const auto role = req.value("X-Board-Role");
+    return listener.isListening() && BOARD_PAIR_KEY[0] != '\0'
+        && req.value("X-Board-Key") == BOARD_PAIR_KEY
+        && (role.isEmpty() || role == "sensor" || role == "panel");
 }
 
 void WifiLink::resetDisplay()
@@ -36,7 +40,7 @@ void WifiLink::previewState(const QString &color)
 
 void WifiLink::setDemo(bool enabled)
 {
-    demo = enabled && online && panelUp();
+    demo = enabled && online && panelUp() && display.value("mode") == "off";
     previewState("off");
     emit stateChanged();
 }
@@ -53,6 +57,10 @@ void WifiLink::disconnectBoard()
 
 WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
 {
+    QHttpServerConfiguration config;
+    config.setMaximumBodySize(4096);
+    config.setRateLimitPerSecond(20);
+    server.setConfiguration(config);
     resetDisplay();
     for (auto *timer : {&timeout, &expiry, &radarTimeout, &panelTimeout, &blueTimeout}) timer->setSingleShot(true);
     connect(&panelTimeout, &QTimer::timeout, this, [this] { setDemo(false); });
@@ -60,8 +68,8 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
     connect(&timeout, &QTimer::timeout, this, &WifiLink::disconnectBoard);
     connect(&expiry, &QTimer::timeout, this, &WifiLink::resetDisplay);
     connect(&radarTimeout, &QTimer::timeout, this, [this] {
-        previewState("off");
-        emit received("home/sensor/presence", {});
+        if (!blueTimeout.isActive()) previewState("off");
+        emit radarExpired();
     });
     server.route("/home/display", Method::Get, [this](const QHttpServerRequest &req) -> Response {
         if (!authorized(req)) return Status::Forbidden;
@@ -119,7 +127,13 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
         if (!online || id <= 0 || display.value("occurrence_id").toInteger() != id
             || display.value("revision") != p.value("revision")) return Status::Conflict;
         if (action != "confirm" && action != "snooze") return Status::BadRequest;
-        display["revision"] = revision(); // consume this press before calling AppCore
+        // AppCore 可能同步下发新的过渡帧，不能再覆盖它的版本号。
+        const auto error = handleAck ? handleAck(p) : QStringLiteral("no_handler");
+        if (!error.isEmpty()) {
+            const auto code = error == "snooze_limit" ? Status::UnprocessableEntity : Status::Conflict;
+            return Response(QJsonObject{{"error", error}}, code);
+        }
+        if (display.value("revision") == p.value("revision")) display["revision"] = revision();
         ++receivedCountValue;
         emit received("home/ack/S3", p);
         emit countersChanged();
@@ -159,15 +173,18 @@ bool WifiLink::send(const QString &topic, const QJsonObject &p)
     if (!online || topic != "home/reminder/S3") return false;
     const auto state = p.value("state").toString();
     const auto id = p.value("occurrence_id").toInteger();
-    if (id <= 0) return false;
-    if (state == "cleared") { resetDisplay(); return true; }
+    if (state == "cleared") {
+        if (display.value("mode") != "off") resetDisplay();
+        return true;
+    }
+    if (id <= 0 && (state == "notified" || state == "escalated")) return false;
     const bool terminal = state == "confirmed" || state == "missed";
     if (!terminal && state != "notified" && state != "escalated" && state != "snoozed")
         return false;
     const auto color = p.value("light_color").toString();
     QJsonObject next{{"mode",state == "snoozed" ? "breath" : "solid"},
                      {"color",state == "snoozed" ? QStringLiteral("yellow") : color},
-                     {"occurrence_id",terminal ? 0 : id}, {"ttl_s",terminal ? 3 : 0}, {"prio",2}};
+                     {"occurrence_id",terminal || state == "snoozed" ? 0 : id}, {"ttl_s",terminal ? 3 : 0}, {"prio",2}};
     auto current = display;
     current.remove("revision");
     if (current == next) return true;

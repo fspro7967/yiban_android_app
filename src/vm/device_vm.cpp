@@ -865,6 +865,7 @@ void DeviceVM::startVoiceConfirm(qint64 occurrenceId)
 
 void DeviceVM::stopVoiceConfirm()
 {
+    m_voiceOccurrenceId = 0;
     if (!m_voiceListening)
         return;
     Platform::stopVoiceListening();

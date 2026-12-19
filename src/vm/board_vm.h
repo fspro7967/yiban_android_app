@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
@@ -104,12 +105,6 @@ public:
     // 断开并解除绑定，不再自动重连。
     Q_INVOKABLE void forget();
 
-    // ---- 灯板提醒下发 / 上报（B2-5 / B2-6）----
-    // 提醒状态变化时推一条 home/reminder/<device>：occurrence id、标题、灯色、due_ts。
-    // 板子不在线时丢弃（不排队），重连后由 pushCurrentReminders() 只发当前状态。
-    Q_INVOKABLE void sendReminder(qint64 occurrenceId, const QString &title,
-                                  const QString &state, qint64 dueTs);
-    // 推送当前按键对应的单条提醒（重连时调用，不补发历史）。
     void pushCurrentReminders();
 
 signals:
@@ -131,6 +126,10 @@ private:
 
     BoardTransport *m_link = nullptr;
     qint64 m_activeId = 0;
+    QTimer m_transition;
+    QString handleAck(const QString &topic, const QJsonObject &payload);
+    void sendReminder(qint64 occurrenceId, const QString &title,
+                      const QString &state, qint64 dueTs);
     bool m_wasReady = false;
     QString m_readyName;
     QString m_lastMessage;
