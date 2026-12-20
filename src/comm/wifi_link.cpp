@@ -13,6 +13,25 @@ using Method = QHttpServerRequest::Method;
 QString revision() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 }
 
+// Share a sliding one-second budget across routes, independent of phone clock edits.
+bool WifiLink::allowRequest(const QHostAddress &source)
+{
+    const qint64 now = requestClock.elapsed();
+    const qint64 cutoff = now - 1000;
+    if (!recentRequests.contains(source)) {
+        recentRequests.removeIf([cutoff](auto it) { return it.value().back() <= cutoff; });
+        if (recentRequests.size() >= 256)
+            return false;
+    }
+    auto &times = recentRequests[source];
+    while (!times.isEmpty() && times.head() <= cutoff)
+        times.dequeue();
+    if (times.size() >= 20)
+        return false;
+    times.enqueue(now);
+    return true;
+}
+
 bool WifiLink::authorized(const QHttpServerRequest &req) const
 {
     const auto role = req.value("X-Board-Role");
@@ -59,7 +78,7 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
 {
     QHttpServerConfiguration config;
     config.setMaximumBodySize(4096);
-    config.setRateLimitPerSecond(20);
+    requestClock.start();
     server.setConfiguration(config);
     resetDisplay();
     for (auto *timer : {&timeout, &expiry, &radarTimeout, &panelTimeout, &blueTimeout}) timer->setSingleShot(true);
@@ -72,6 +91,7 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
         emit radarExpired();
     });
     server.route("/home/display", Method::Get, [this](const QHttpServerRequest &req) -> Response {
+        if (!allowRequest(req.remoteAddress())) return Status::TooManyRequests;
         if (!authorized(req)) return Status::Forbidden;
         if (req.value("X-Board-Role") == "panel") {
             bool first = !panelUp();
@@ -89,6 +109,7 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
         return demo && display.value("mode") == "off" ? preview : display;
     });
     server.route("/home/presence", Method::Post, [this](const QHttpServerRequest &req) -> Response {
+        if (!allowRequest(req.remoteAddress())) return Status::TooManyRequests;
         if (!authorized(req)) return Status::Forbidden;
         if (!online || req.value("X-Board-Role") == "panel") return Status::Conflict;
         auto p = QJsonDocument::fromJson(req.body()).object();
@@ -111,6 +132,7 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
         return Status::Ok;
     });
     server.route("/home/ack", Method::Post, [this](const QHttpServerRequest &req) -> Response {
+        if (!allowRequest(req.remoteAddress())) return Status::TooManyRequests;
         if (!authorized(req)) return Status::Forbidden;
         auto p = QJsonDocument::fromJson(req.body()).object();
         auto id = p.value("occurrence_id").toInteger();

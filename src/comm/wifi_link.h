@@ -1,6 +1,9 @@
 #pragma once
 #include "device_link.h"
 #include <QHttpServer>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QQueue>
 #include <functional>
 #include <QTimer>
 #include <QTcpServer>
@@ -46,6 +49,9 @@ signals:
     void countersChanged();
     void detailChanged();
 private:
+    QElapsedTimer requestClock;
+    QHash<QHostAddress, QQueue<qint64>> recentRequests;
+    bool allowRequest(const QHostAddress &source);
     QHttpServer server;
     QTcpServer listener;
     QTimer timeout, expiry, radarTimeout, panelTimeout, blueTimeout;

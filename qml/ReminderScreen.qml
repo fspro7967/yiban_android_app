@@ -13,6 +13,8 @@ Item {
     property Theme theme
     property bool active: false
     property var occ: null
+    readonly property bool actionsEnabled: active && occ !== null && !ReminderVM.actionsLocked
+                                           && occ.occurrenceId === ReminderVM.activeOccurrenceId
 
     readonly property string caregiverLabel: ProfileVM.caregiverName.length > 0 ? ProfileVM.caregiverName : "家人"
 
@@ -135,15 +137,15 @@ Item {
     }
 
     function confirm() {
-        if (!occ)
+        if (!actionsEnabled)
             return
-        ReminderVM.confirm(occ.occurrenceId)
+        ReminderVM.confirmActive(occ.occurrenceId)
     }
 
     function snooze() {
-        if (!occ)
+        if (!actionsEnabled)
             return
-        ReminderVM.snooze(occ.occurrenceId)
+        ReminderVM.snoozeActive(occ.occurrenceId)
     }
 
     property Connections escalationWatcher: Connections {
@@ -190,6 +192,9 @@ Item {
             }
         }
     }
+
+    // Consume taps that would otherwise pass through disabled buttons.
+    MouseArea { anchors.fill: parent }
 
     Rectangle {
         anchors.fill: parent
@@ -454,6 +459,7 @@ Item {
                 text: screen.occ && screen.occ.title.indexOf("药") >= 0 ? "我已吃好" : "我已经完成"
                 iconName: "check"
                 kind: "light"
+                enabled: screen.actionsEnabled
                 onClicked: screen.confirm()
             }
 
@@ -463,12 +469,13 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: screen.theme.buttonLarge
                 visible: DeviceVM.voiceAvailable
+                enabled: screen.actionsEnabled
                 theme: screen.theme
                 text: DeviceVM.voiceListening ? "正在听…说完点这里" : "不想打字？说话确认"
                 iconName: "speaker"
                 kind: "outlineLight"
                 onClicked: {
-                    if (!screen.occ)
+                    if (!screen.actionsEnabled)
                         return
                     if (DeviceVM.voiceListening)
                         DeviceVM.stopVoiceConfirm()
@@ -485,7 +492,7 @@ Item {
                 // 还能推几次直接写在键上，不用再往下找一行小字。
                 subtitle: !screen.escalated && screen.snoozeLeft > 0 ? "还可以推迟 " + screen.snoozeLeft + " 次" : ""
                 kind: "outlineLight"
-                enabled: !screen.escalated && screen.snoozeLeft > 0
+                enabled: screen.actionsEnabled && !screen.escalated && screen.snoozeLeft > 0
                 onClicked: screen.snooze()
             }
 

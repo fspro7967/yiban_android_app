@@ -33,11 +33,12 @@ class BoardFlow : public QObject {
             if (entry.toMap().value("occurrenceId").toLongLong() == id) return entry.toMap();
         return {};
     }
-    int request(QJsonObject ack = {}) {
+    int request(QJsonObject ack = {}, bool panel = false) {
         QTest::qWait(60);
         QNetworkRequest req(QUrl(QString("http://127.0.0.1:%1/home/%2")
             .arg(wifi->testPort()).arg(ack.isEmpty() ? "display" : "ack")));
         req.setRawHeader("X-Board-Key", BOARD_PAIR_KEY);
+        if (panel) req.setRawHeader("X-Board-Role", "panel");
         req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         req.setTransferTimeout(2000);
         auto *reply = ack.isEmpty() ? net.get(req) : net.post(req, QJsonDocument(ack).toJson());
@@ -74,6 +75,67 @@ private slots:
         core->setAutoReminders(true);
         board->startScan();
         QCOMPARE(request(), 200);
+    }
+    void simultaneousEscalation_data() {
+        QTest::addColumn<int>("count");
+        QTest::newRow("two") << 2;
+        QTest::newRow("three") << 3;
+    }
+    void simultaneousEscalation() {
+        QFETCH(int, count);
+        QList<qint64> ids;
+        for (int i = 0; i < count; ++i)
+            ids.append(plan(QString::number(i + 1), "08:00"));
+        tick(8);
+        aligned(ids.first());
+        QSignalSpy changes(&phone, &ReminderVM::activeOccurrenceChanged);
+        tick(8,15);
+        QCOMPARE(changes.size(), 0);
+        aligned(ids.first());
+        for (auto id : ids)
+            QCOMPARE(row(id).value("state").toString(), "escalated");
+    }
+    void switchGuard_data() {
+        QTest::addColumn<QString>("source");
+        QTest::newRow("board") << QString("board");
+        QTest::newRow("phone") << QString("phone");
+        QTest::newRow("snooze") << QString("snooze");
+    }
+    void switchGuard() {
+        QFETCH(QString, source);
+        auto a = plan("A","08:00"), b = plan("B","08:00");
+        tick(8);
+        aligned(a);
+        QVERIFY(!phone.actionsLocked());
+        if (source == "board")
+            QCOMPARE(request(press()), 200);
+        else if (source == "snooze")
+            phone.snoozeActive(a);
+        else
+            phone.confirmActive(a);
+        QCOMPARE(phone.activeOccurrenceId(), b);
+        for (int delay : {250, 350, 900}) {
+            QTest::qWait(delay);
+            QVERIFY(phone.actionsLocked());
+            phone.confirmActive(b);
+            phone.snoozeActive(b);
+            QCOMPARE(row(b).value("state").toString(), "notified");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!phone.actionsLocked(), 1200);
+        phone.confirmActive(b);
+        QCOMPARE(row(b).value("state").toString(), "confirmed");
+    }
+    void reminderClockRollback() {
+        QCOMPARE(request({}, true), 200);
+        tick(6); // init set the reminder clock to 07:00
+        auto a = plan("A","06:01");
+        tick(6,1);
+        QCOMPARE(request({}, true), 200);
+        QCOMPARE(result.value("occurrence_id").toInteger(), a);
+        aligned(a);
+        QVERIFY(wifi->panelUp() && wifi->isUp());
+        QCOMPARE(request(press()), 200);
+        QCOMPARE(row(a).value("state").toString(), "confirmed");
     }
     void returningSnoozeCannotStealFocus() {
         auto b = plan("B","07:58"), a = plan("A","08:07");

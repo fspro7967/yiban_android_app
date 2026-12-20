@@ -640,7 +640,7 @@ void AppCore::onTick()
             toEscalate.append(occ.value(QStringLiteral("occurrenceId")).toLongLong());
     }
     for (qint64 id : toEscalate) {
-        if (escalate(id))
+        if (markEscalated(id))
             changed = true;
     }
 
@@ -1358,6 +1358,16 @@ bool AppCore::undoOccurrence(qint64 occurrenceId, QString *error)
 
 bool AppCore::escalate(qint64 occurrenceId, QString *error)
 {
+    if (!markEscalated(occurrenceId, error))
+        return false;
+    publishOccurrences();
+    emit currentChanged();
+    return true;
+}
+
+// onTick publishes once after all simultaneous escalations have been applied.
+bool AppCore::markEscalated(qint64 occurrenceId, QString *error)
+{
     const int index = indexOfOccurrence(occurrenceId);
     if (index < 0) {
         if (error)
@@ -1382,8 +1392,6 @@ bool AppCore::escalate(qint64 occurrenceId, QString *error)
                      .arg(m_caregiverName.isEmpty() ? QStringLiteral("家人") : m_caregiverName,
                           occurrenceLabel(occ)));
 
-    publishOccurrences();
-    emit currentChanged();
     emit toast(QStringLiteral("已通知 %1：%2 还没有确认")
                    .arg(m_caregiverName, occ.value(QStringLiteral("title")).toString()));
     return true;
