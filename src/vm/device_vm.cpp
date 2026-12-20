@@ -237,15 +237,8 @@ DeviceVM::DeviceVM(QObject *parent)
                 QStringLiteral("60 秒内重复的语音呼救「%1」，已忽略").arg(word));
             return;
         }
-        // 没填紧急联系人：别让老人以为在联系（审计第二轮 P1-1 / t05b）；要有声音（第三轮 S-2）
-        if (AppCore::instance()->caregiverPhone().trimmed().isEmpty()) {
-            AppCore::instance()->logOperation(
-                QStringLiteral("呼救"), QStringLiteral("语音呼救但还没填紧急联系人"));
-            emit toast(QStringLiteral("还没有紧急联系人，请先到设置里填写"));
-            VoiceVM::instance()->say(QStringLiteral("还没有填紧急联系人，请先到设置里填写"),
-                                     QStringLiteral("sos"));
-            return;
-        }
+        // 没填紧急联系人也要帮到底：Main.qml 会改走 120 倒计时（和危机问答一致），并念出来。
+        const bool hasContact = !AppCore::instance()->caregiverPhone().trimmed().isEmpty();
         m_voiceSosWord = word;
         m_pendingVoiceSos = true;
         m_lastVoiceSosAt = now;
@@ -255,14 +248,18 @@ DeviceVM::DeviceVM(QObject *parent)
         // 用成员定时器 restart，重新喊时不会被上一轮提前清掉（第三轮 S-4）。
         m_pendingVoiceSosTimer->start(15000);
         AppCore::instance()->logOperation(
-            QStringLiteral("呼救"), QStringLiteral("识别到呼救词「%1」，进入呼救倒计时").arg(word));
+            QStringLiteral("呼救"), (hasContact ? QStringLiteral("识别到呼救词「%1」，进入呼救倒计时")
+                                                  : QStringLiteral("识别到呼救词「%1」，没有紧急联系人，进入拨打 120 倒计时"))
+                                          .arg(word));
         emit voiceSosRequested(word);
         // 灭屏 / 切到后台时用户看不到倒计时也取消不了：用全屏通知把倒计时页拉到前台
         // （审计 PR #18 第二轮 P1-3）。前台时不发，免得平白多一条通知。
         QGuiApplication *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
         if (!gui || gui->applicationState() != Qt::ApplicationActive) {
             Platform::notify(9002, QStringLiteral("紧急呼救"),
-                             QStringLiteral("听到呼救词，5 秒后联系家人，点开可取消"), true);
+                             hasContact ? QStringLiteral("听到呼救词，5 秒后联系家人，点开可取消")
+                                        : QStringLiteral("听到呼救词，5 秒后打开 120 拨号，点开可取消"),
+                             true);
         }
     });
 

@@ -81,6 +81,7 @@ private slots:
     void localWorksWhileModelBusy();
     void localNotInModelMemory();
     void doneChoiceDroppedByCrisis();
+    void crisisEndedByVoiceSos();        // 已喊"救命救命"进呼救：不重问、不再自动呼救
     void failureHasNoTechnicalWords_data();
     void failureHasNoTechnicalWords();
 
@@ -1032,6 +1033,24 @@ void TestAssistantVm::doneChoiceDroppedByCrisis()
     vm.ask(QStringLiteral("我胸口疼"));
     QVERIFY(vm.crisisPending());
     QVERIFY(vm.m_doneChoices.isEmpty());
+}
+
+void TestAssistantVm::crisisEndedByVoiceSos()
+{
+    freshAt(8, 30);
+    AssistantVM vm;
+    vm.m_crisisTimer->setInterval(20);
+    QSignalSpy asked(&vm, &AssistantVM::crisisDetected);
+    QSignalSpy confirmed(&vm, &AssistantVM::crisisConfirmed);
+    QSignalSpy cancelled(&vm, &AssistantVM::crisisCancelled);
+    vm.ask(QStringLiteral("我摔倒了"));
+    QCOMPARE(asked.count(), 1);
+    vm.endCrisisForSos();
+    QVERIFY(!vm.crisisPending());
+    QTest::qWait(150); // 够原来的"重问 + 自动呼救"跑完两轮
+    QCOMPARE(asked.count(), 1);
+    QCOMPARE(confirmed.count(), 0);
+    QCOMPARE(cancelled.count(), 0); // 不能念"那我先不叫了"
 }
 
 void TestAssistantVm::failureHasNoTechnicalWords_data()

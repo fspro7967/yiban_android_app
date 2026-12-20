@@ -30,7 +30,8 @@ bool containsSosWord(const QString &text)
     //   * 允许前缀语气词「快 / 来人 / 来人啊 / 喂 / 哎 / 啊 / 呀」；
     //   * 呼救词在句首、后面接别的话也算（"救命，我摔倒了"），语气词随便跟；
     //   * 排除名词搭配（"救命药""救命恩人""救命稻草"）；
-    //   * "我不行了" 只有整句就是它（可带语气词）才算，排除"我不行了，先睡了"。
+    //   * "我不行了" 后面没别的话（可带语气词），或接着又求救（"我不行了，救救我 / 快来人"）才算，
+    //     排除"我不行了，先睡了"。
     static const QRegularExpression punct(
             QStringLiteral("[\\s，。！？、,.!?;；:：\"'‘’“”（）()]+"));
     QString s = text.trimmed();
@@ -66,11 +67,13 @@ bool containsSosWord(const QString &text)
             continue;
         const QString rest = s.mid(w.size());
         if (w == QStringLiteral("我不行了")) {
-            // 只认整句就是「我不行了」+ 可选语气词；"我不行了，先睡了"不算
-            static const QString tail = QStringLiteral("啊呀吧了");
-            if (rest.isEmpty())
-                return true;
-            return rest.size() == 1 && tail.contains(rest.at(0));
+            static const QRegularExpression particles(QStringLiteral("^[啊呀吧了]+"));
+            static const QRegularExpression callPeople(
+                    QStringLiteral("^(?:快来人|快叫人|来人啊|来人$)"));
+            QString after = rest;
+            after.remove(particles);
+            return after.isEmpty() || callPeople.match(after).hasMatch()
+                    || containsSosWord(after);
         }
         if (w == QStringLiteral("救命") && !rest.isEmpty()
                 && QStringLiteral("药恩稻").contains(rest.at(0)))

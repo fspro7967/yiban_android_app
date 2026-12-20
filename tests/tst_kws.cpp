@@ -51,6 +51,14 @@ void TestKws::containsSosWordInSentence()
     QVERIFY(KwsLogic::containsSosWord(QStringLiteral("救救我吧")));
     QVERIFY(KwsLogic::containsSosWord(QStringLiteral("快救救我")));
     QVERIFY(KwsLogic::containsSosWord(QStringLiteral("我不行了")));
+    // "我不行了"后面接着求救，也是呼救
+    for (const QString &s : {QStringLiteral("我不行了，救救我"), QStringLiteral("我不行了救命"),
+                             QStringLiteral("我不行了啊，快救救我"), QStringLiteral("我不行了我不行了"),
+                             QStringLiteral("我不行了，快来人"), QStringLiteral("我不行了，来人"),
+                             QStringLiteral("我不行了啊")})
+        QVERIFY2(KwsLogic::containsSosWord(s), qPrintable(s));
+    QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("我不行了，救命药在哪")));
+    QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("我不行了，来人了我先挂了")));
     // 不是呼救：名词搭配 / 中间出现 / 后半句明显无事（审计 PR #18 第二轮 P1-5 + 第三轮 M-3）
     QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("我的救命药放哪了")));
     QVERIFY(!KwsLogic::containsSosWord(QStringLiteral("他是我的救命恩人")));

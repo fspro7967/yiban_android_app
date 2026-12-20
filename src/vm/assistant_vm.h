@@ -107,6 +107,8 @@ public:
     // R-4：全局危机确认层的两个按钮，不经过文字判断直接决断。
     Q_INVOKABLE void confirmCrisis();   // 点"叫家人/打120" → 进呼救
     Q_INVOKABLE void cancelCrisis();    // 点"不用" → 取消
+    // 已经从别处（喊"救命救命"）进了呼救：不再等回答、不重问，也不播报、不发确认/取消信号。
+    Q_INVOKABLE void endCrisisForSos();
     // 清空最近几轮记忆（不碰陪伴记录 / 档案）。
     Q_INVOKABLE void clearMemory();
 

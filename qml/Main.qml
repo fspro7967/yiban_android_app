@@ -91,6 +91,13 @@ ApplicationWindow {
             callScreen.startEmergency()
     }
 
+    // 喊"救命救命"：先收起危机问句，否则它（z 70）会盖住倒计时，拨出后还会再问、再呼救一次。
+    function startVoiceSos() {
+        AssistantVM.endCrisisForSos()
+        crisisConfirm.hide()
+        startCrisisSos()
+    }
+
     function stopSos() {
         if (callScreen.active)
             callScreen.cancel()
@@ -373,8 +380,8 @@ ApplicationWindow {
         function onDemoModeChanged() { Undo.clear() }
         function onToast(text) { toast.show(text) }
         function onCommandRejected(code, message) { toast.show(message) }
-        // 语音命中呼救词：走和按钮同一条入口（联系人检查 + 5 秒可取消倒计时）
-        function onVoiceSosRequested(word) { window.startSos() }
+        // 语音命中呼救词：5 秒可取消倒计时，有联系人通知家人，没有就打开 120 拨号
+        function onVoiceSosRequested(word) { window.startVoiceSos() }
     }
 
     Connections {
