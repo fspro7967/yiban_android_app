@@ -17,6 +17,7 @@ namespace {
 VoiceResultListener s_voiceListener;
 // AG2：唤醒后"听一句"的结果单独走这里，不和上面的提醒确认抢回调。
 VoiceResultListener s_assistantVoiceListener;
+VoiceResultListener s_assistantVoiceUnavailableListener;
 bool s_voiceForAssistant = false;
 std::function<void()> s_listenStopListener;
 
@@ -31,6 +32,16 @@ void deliverVoiceResult(const QString &text)
     }
     if (s_voiceListener)
         s_voiceListener(text);
+}
+
+void deliverVoiceUnavailable(const QString &reason)
+{
+    if (s_voiceForAssistant && s_assistantVoiceUnavailableListener) {
+        s_voiceForAssistant = false;
+        s_assistantVoiceUnavailableListener(reason);
+        return;
+    }
+    deliverVoiceResult(QString());
 }
 
 #ifdef Q_OS_ANDROID
@@ -75,6 +86,18 @@ Java_com_yiban_elder_YibanPlatform_onVoiceResult(JNIEnv *env, jclass, jstring te
         result = QJniObject::fromLocalRef(text).toString();
     QMetaObject::invokeMethod(QCoreApplication::instance(), [result]() {
         deliverVoiceResult(result);
+    }, Qt::QueuedConnection);
+}
+
+// Java 侧 YibanPlatform.onVoiceUnavailable(String)：系统识别起不来。
+extern "C" JNIEXPORT void JNICALL
+Java_com_yiban_elder_YibanPlatform_onVoiceUnavailable(JNIEnv *, jclass, jstring reason)
+{
+    QString text;
+    if (reason)
+        text = QJniObject::fromLocalRef(reason).toString();
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [text]() {
+        deliverVoiceUnavailable(text);
     }, Qt::QueuedConnection);
 }
 
@@ -426,6 +449,11 @@ void setVoiceResultListener(VoiceResultListener listener)
 void setAssistantVoiceResultListener(VoiceResultListener listener)
 {
     s_assistantVoiceListener = std::move(listener);
+}
+
+void setAssistantVoiceUnavailableListener(VoiceResultListener listener)
+{
+    s_assistantVoiceUnavailableListener = std::move(listener);
 }
 
 void setListenStopListener(std::function<void()> listener)

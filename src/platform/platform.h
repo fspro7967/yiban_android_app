@@ -90,6 +90,8 @@ void stopVoiceListening();
 // AG2：唤醒后"听一句"用。走同一条系统识别，但结果回调到独立的 assistant 监听器，
 // 不覆盖 B2-9 提醒确认的那个（接口冻结清单 §4.5）。timeoutMs 缺省 8000。
 void setAssistantVoiceResultListener(VoiceResultListener listener);
+// 系统识别起不来时回调原因（只给"听一句"；提醒确认仍收到空串，按"没听清"降级为按钮）。
+void setAssistantVoiceUnavailableListener(VoiceResultListener listener);
 void startVoiceListeningForAssistant(int timeoutMs = 8000);
 
 // AG2：通知栏「关闭」按钮（ListenService）→ VoiceVM 关掉「叫一声就应」开关（审计第二轮 P2-8）。

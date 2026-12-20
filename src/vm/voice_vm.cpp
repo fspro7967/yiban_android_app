@@ -53,6 +53,9 @@ VoiceVM::VoiceVM(VoiceEngine *engine, QObject *parent)
     connect(m_engine, &VoiceEngine::utteranceDetected, this, [this](const QString &text) {
         handleUtterance(text);
     });
+    connect(m_engine, &VoiceEngine::utteranceUnavailable, this, [this](const QString &reason) {
+        handleUtteranceUnavailable(reason);
+    });
     connect(m_engine, &VoiceEngine::sosWordDetected, this, [this](const QString &word) {
         // 关掉开关后，队列里迟到的命中不能再呼救（审计 B-5）。
         // 注意不能判断 m_listening——播报期间暂停了采集，排队的真实呼救会丢。
@@ -73,6 +76,13 @@ VoiceVM::VoiceVM(VoiceEngine *engine, QObject *parent)
     m_idleTimer = new QTimer(this);
     m_idleTimer->setSingleShot(true);
     connect(m_idleTimer, &QTimer::timeout, this, &VoiceVM::onIdleTimeout);
+
+    // 开麦失败后一直重试到成功为止：常亮主控停在前台，没有"回前台"这类时机来恢复，
+    // 不重试就会一直喊不醒，语音呼救也没用（真机 12-20：识别报错后开麦失败，直到重启才恢复）。
+    m_micRetryTimer = new QTimer(this);
+    m_micRetryTimer->setSingleShot(true);
+    m_micRetryTimer->setInterval(5000);
+    connect(m_micRetryTimer, &QTimer::timeout, this, &VoiceVM::retryMic);
 
     // B-6：切到后台 15 秒后停止麦克风采集，回到前台再恢复。
     // 不立刻停：系统权限弹窗、下拉通知栏也会让 App 短暂失去焦点。
@@ -222,9 +232,8 @@ void VoiceVM::startListening()
         return;
     }
     if (!m_engine->startListening()) {
-        // 没权限 / 麦克风被占用：进入 no_mic，授权后由 retryListening 重试（审计 A-2）
-        stopListenServiceIfOn();
-        setState(QStringLiteral("no_mic"));
+        // 没权限 / 麦克风被占用：进入 no_mic，定时重试（审计 A-2）
+        enterNoMic();
         return;
     }
     ensureListenService();
@@ -356,6 +365,23 @@ void VoiceVM::handleUtterance(const QString &text)
     syncEngineState();
 }
 
+void VoiceVM::handleUtteranceUnavailable(const QString &reason)
+{
+    if (!m_listeningUtterance)
+        return;      // 已经超时 / 暂停 / 关掉开关：迟到的通知不管
+    m_idleTimer->stop();
+    m_listeningUtterance = false;
+    if (!m_enabled) {
+        syncEngineState();
+        return;
+    }
+    emit failed(QStringLiteral("asr_unavailable"),
+                QStringLiteral("手机的语音识别用不了（%1），请检查系统的语音识别服务").arg(reason));
+    // manual 前缀：这是老人主动喊醒后的回应，夜间安静和 20 秒去重都不该拦。
+    // 播完由 handleSpeechFinished 恢复唤醒词监听。
+    say(QStringLiteral("这台手机现在听不了后面的话，请点屏幕操作"), QStringLiteral("manual-asr"));
+}
+
 void VoiceVM::handleSpeechStarted()
 {
     m_speaking = true;
@@ -384,8 +410,9 @@ void VoiceVM::handleSpeechFinished()
 void VoiceVM::handleEngineError(const QString &code, const QString &message)
 {
     if (code == QLatin1String("mic_lost") || code == QLatin1String("mic_unavailable")) {
-        stopListenServiceIfOn();
-        setState(QStringLiteral("no_mic"));
+        enterNoMic();
+        if (m_micRetrying)
+            return;      // 自动重试又失败：第一次已经提示过了
     }
     emit failed(code, message);
 }
@@ -404,8 +431,32 @@ void VoiceVM::onIdleTimeout()
     syncEngineState();
 }
 
+void VoiceVM::enterNoMic()
+{
+    // 打不开麦克风：前台服务也别显示"正在听"（审计 P1-7）
+    stopListenServiceIfOn();
+    setState(QStringLiteral("no_mic"));
+    m_micRetryTimer->start();
+}
+
+void VoiceVM::retryMic()
+{
+    if (!m_enabled || m_state != QLatin1String("no_mic"))
+        return;
+    m_micRetrying = true;
+    syncEngineState();
+    m_micRetrying = false;
+}
+
+void VoiceVM::setMicRetryIntervalForTest(int ms)
+{
+    m_micRetryTimer->setInterval(ms);
+}
+
 void VoiceVM::setState(const QString &state)
 {
+    if (state != QLatin1String("no_mic"))
+        m_micRetryTimer->stop();
     if (m_state == state)
         return;
     m_state = state;
@@ -455,9 +506,7 @@ void VoiceVM::syncEngineState()
     }
     // KwsEngine::startListening 是幂等的：已经在听时直接返回 true
     if (!m_engine->startListening()) {
-        // 打不开麦克风：前台服务也别显示"正在听"（审计 P1-7）
-        stopListenServiceIfOn();
-        setState(QStringLiteral("no_mic"));
+        enterNoMic();
         return;
     }
     ensureListenService();

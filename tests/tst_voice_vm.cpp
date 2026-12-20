@@ -24,8 +24,12 @@ public:
 
     bool startListening() override
     {
-        if (!micOk)
+        ++attempts;
+        if (!micOk) {
+            // 和 KwsEngine 一样：开麦失败同步报 mic_unavailable
+            emit errorOccurred(QStringLiteral("mic_unavailable"), QStringLiteral("麦克风打不开"));
             return false;
+        }
         ++starts;
         listening = true;
         return true;
@@ -49,6 +53,7 @@ public:
     bool micOk = true;
     bool listening = false;
     bool inUtterance = false;
+    int attempts = 0;
     int starts = 0;
     int stops = 0;
     int utterances = 0;
@@ -67,6 +72,11 @@ private slots:
     void pauseIsCounted();
     void sosOnlyWholePhrase();
     void noMicState();
+    void noMicRetriesUntilOk();
+    void micLostRetries();
+    void micRetryStopsWhenDisabled();
+    void utteranceUnavailableIsSpoken();
+    void lateUnavailableIgnored();
 
 private:
     QTemporaryDir m_dir;
@@ -192,6 +202,104 @@ void TestVoiceVM::noMicState()
     vm->retryListening();
     QCOMPARE(vm->state(), QStringLiteral("listening"));
     QVERIFY(engine->listening);
+}
+
+// 停在前台、没有任何用户操作，麦克风恢复后也要自己听回来
+void TestVoiceVM::noMicRetriesUntilOk()
+{
+    FakeEngine *engine = new FakeEngine(/*micOk=*/false);
+    QScopedPointer<VoiceVM> vm(VoiceVM::createForTest(engine));
+    vm->setMicRetryIntervalForTest(20);
+    QSignalSpy failed(vm.data(), &VoiceVM::failed);
+
+    vm->setEnabled(true);
+    QCOMPARE(vm->state(), QStringLiteral("no_mic"));
+    QTRY_VERIFY(engine->attempts >= 4);          // 失败一次不够，要一直重试
+    QCOMPARE(vm->state(), QStringLiteral("no_mic"));
+    QCOMPARE(failed.count(), 1);                 // 重试失败不反复提示
+
+    engine->micOk = true;
+    QTRY_COMPARE(vm->state(), QStringLiteral("listening"));
+    QVERIFY(engine->listening);
+    const int attempts = engine->attempts;
+    QTest::qWait(100);
+    QCOMPARE(engine->attempts, attempts);        // 成功后不再重试
+}
+
+void TestVoiceVM::micLostRetries()
+{
+    FakeEngine *engine = new FakeEngine;
+    QScopedPointer<VoiceVM> vm(VoiceVM::createForTest(engine));
+    vm->setMicRetryIntervalForTest(20);
+    vm->setEnabled(true);
+
+    engine->listening = false;
+    emit engine->errorOccurred(QStringLiteral("mic_lost"), QStringLiteral("采集中断"));
+    QCOMPARE(vm->state(), QStringLiteral("no_mic"));
+    QTRY_COMPARE(vm->state(), QStringLiteral("listening"));
+    QVERIFY(engine->listening);
+}
+
+void TestVoiceVM::micRetryStopsWhenDisabled()
+{
+    FakeEngine *engine = new FakeEngine(/*micOk=*/false);
+    QScopedPointer<VoiceVM> vm(VoiceVM::createForTest(engine));
+    vm->setMicRetryIntervalForTest(20);
+
+    vm->setEnabled(true);
+    vm->pauseListening();                        // 呼救页 / 提醒确认占着麦克风
+    engine->micOk = true;
+    QTest::qWait(100);
+    QVERIFY(!engine->listening);
+    vm->resumeListening();
+    QVERIFY(engine->listening);
+
+    engine->micOk = false;
+    emit engine->errorOccurred(QStringLiteral("mic_lost"), QStringLiteral("采集中断"));
+    vm->setEnabled(false);
+    engine->micOk = true;
+    QTest::qWait(100);
+    QVERIFY(!engine->listening);                 // 关掉开关后绝不能自己开麦
+    QCOMPARE(vm->state(), QStringLiteral("off"));
+}
+
+void TestVoiceVM::utteranceUnavailableIsSpoken()
+{
+    FakeEngine *engine = new FakeEngine;
+    QScopedPointer<VoiceVM> vm(VoiceVM::createForTest(engine));
+    QSignalSpy spoken(vm.data(), &VoiceVM::speechRequested);
+    QSignalSpy failed(vm.data(), &VoiceVM::failed);
+
+    vm->setEnabled(true);
+    vm->handleWakeWord(QStringLiteral("小伴小伴"));
+    vm->handleSpeechFinished();
+    QCOMPARE(engine->utterances, 1);
+
+    emit engine->utteranceUnavailable(QStringLiteral("错误码 9"));
+    QCOMPARE(spoken.count(), 2);                 // 「我在」+ 听不了的说明
+    QVERIFY(spoken.at(1).at(0).toString().contains(QStringLiteral("听不了后面的话")));
+    QVERIFY(spoken.at(1).at(1).toString().startsWith(QStringLiteral("manual")));
+    QCOMPARE(failed.count(), 1);
+    QVERIFY(!engine->listening);                 // 播报时不开麦
+
+    vm->handleSpeechFinished();
+    QCOMPARE(engine->utterances, 1);             // 不能又去听一句，循环报错
+    QCOMPARE(vm->state(), QStringLiteral("listening"));
+    QVERIFY(engine->listening);
+}
+
+void TestVoiceVM::lateUnavailableIgnored()
+{
+    FakeEngine *engine = new FakeEngine;
+    QScopedPointer<VoiceVM> vm(VoiceVM::createForTest(engine));
+    QSignalSpy spoken(vm.data(), &VoiceVM::speechRequested);
+
+    vm->setEnabled(true);
+    vm->handleWakeWord(QStringLiteral("小伴小伴"));
+    vm->handleSpeechFinished();
+    vm->pauseListening();                        // 听一句时进了呼救页
+    emit engine->utteranceUnavailable(QStringLiteral("识别服务没有响应"));
+    QCOMPARE(spoken.count(), 1);
 }
 
 QTEST_GUILESS_MAIN(TestVoiceVM)

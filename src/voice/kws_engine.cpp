@@ -94,6 +94,9 @@ KwsEngine::KwsEngine(QObject *parent)
     Platform::setAssistantVoiceResultListener([this](const QString &text) {
         emit utteranceDetected(text);
     });
+    Platform::setAssistantVoiceUnavailableListener([this](const QString &reason) {
+        emit utteranceUnavailable(reason);
+    });
 #endif
 }
 
@@ -102,6 +105,7 @@ KwsEngine::~KwsEngine()
 #if defined(Q_OS_ANDROID)
     // 平台层还存着指向 this 的 assistant 监听器，先摘掉，避免之后回调到已析构的对象
     Platform::setAssistantVoiceResultListener(nullptr);
+    Platform::setAssistantVoiceUnavailableListener(nullptr);
 #endif
     // 后台加载还在跑就先等它结束：worker 抓着 this，提前销毁会 UAF。
     if (m_initializing && m_initFuture.isRunning())

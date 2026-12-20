@@ -48,6 +48,8 @@ signals:
     void wakeWordDetected(const QString &word);
     // 唤醒后识别出的一整句话
     void utteranceDetected(const QString &text);
+    // "听一句"起不来（没有识别服务、服务没权限、没网……）。"没听清"不算，仍走 utteranceDetected("")
+    void utteranceUnavailable(const QString &reason);
     // 听到呼救词（救命 / 救救我）
     void sosWordDetected(const QString &word);
     // 引擎自身出错（麦克风被占用、模型加载失败……）

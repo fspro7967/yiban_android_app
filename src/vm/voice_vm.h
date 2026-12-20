@@ -53,6 +53,9 @@ public:
     // 假引擎没有 parent 时会被挂到本对象下一起释放。
     static VoiceVM *createForTest(VoiceEngine *engine);
 
+    // 单测用：缩短开麦失败后的重试间隔
+    void setMicRetryIntervalForTest(int ms);
+
     ~VoiceVM() override;
 
     QString state() const;
@@ -92,6 +95,8 @@ public:
     // 引擎回调（不进 QML）：语音后端从这里把结果送上来
     void handleWakeWord(const QString &word);
     void handleUtterance(const QString &text);
+    // "听一句"用的系统识别起不来（没装识别服务、服务没权限、没网……）：念出来，别没反应
+    void handleUtteranceUnavailable(const QString &reason);
     void handleSpeechStarted();
     void handleSpeechFinished();
     void handleEngineError(const QString &code, const QString &message);
@@ -123,6 +128,8 @@ private:
     explicit VoiceVM(VoiceEngine *engine, QObject *parent = nullptr);
 
     void setState(const QString &state);
+    void enterNoMic();
+    void retryMic();
     void restartIdleTimer();
     void syncEngineState();
     void ensureListenService();
@@ -130,6 +137,8 @@ private:
 
     VoiceEngine *m_engine = nullptr;
     QTimer *m_idleTimer = nullptr;
+    QTimer *m_micRetryTimer = nullptr;   // no_mic 期间定时重新开麦
+    bool m_micRetrying = false;          // 正在自动重试：失败不重复弹提示、写日志
     QTimer *m_bgTimer = nullptr;   // 切后台 15 秒后停采集（审计 B-6）
     QString m_state;
     bool m_enabled = false;   // 默认关闭：常开麦克风要用户明确同意（审计 P1-4）
