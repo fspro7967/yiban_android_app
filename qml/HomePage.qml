@@ -315,7 +315,7 @@ Item {
                     width: body.width
                     visible: page.missingPermissions > 0
                     theme: page.theme
-                    message: "有 " + page.missingPermissions + " 项权限没开，提醒可能不响"
+                    message: "有 " + page.missingPermissions + " 项权限异常"
                     actionText: "去检查"
                     onActionClicked: page.openPage("permissions")
                 }

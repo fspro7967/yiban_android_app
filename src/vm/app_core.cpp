@@ -524,11 +524,11 @@ QVariantMap AppCore::companionSnapshot(const QString &deviceId) const
 
 void AppCore::markCompanionUploaded(const QString &storedAt)
 {
+    // review（截图 2026-12-16）：云端 companion/snapshot 是「全量快照」语义，
+    // 原来这里成功后把 dialogs 清空，下一次只传新增，云端就被最近一批覆盖；
+    // 上传途中新说的对话也会被一起清掉。改为保留本地最近 200 条不清空，
+    // 每次都传完整快照；SyncVM 用内容指纹避免无变化时重复上传。
     m_companionUploadedAt = storedAt;
-    if (!m_companionDialogs.isEmpty()) {
-        m_companionDialogs.clear();
-        emit companionDialogsChanged();
-    }
     emit companionUploaded(storedAt);
 }
 

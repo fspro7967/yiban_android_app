@@ -187,26 +187,6 @@ Item {
                 topPadding: page.theme.gapSmall
                 bottomPadding: page.theme.gap * 2
 
-                Rectangle {
-                    width: parent.width
-                    height: warningText.implicitHeight + page.theme.gap * 1.5
-                    radius: page.theme.radiusSmall
-                    color: page.theme.amberSoft
-                    border.width: 2
-                    border.color: page.theme.amber
-
-                    AppText {
-                        id: warningText
-                        width: parent.width - page.theme.gap * 2
-                        anchors.centerIn: parent
-                        theme: page.theme
-                        role: "label"
-                        color: page.theme.amberInk
-                        text: "这些设置会影响提醒、呼救和同步，请确认您是看护人。"
-                        wrapMode: Text.WordWrap
-                    }
-                }
-
                 AppText {
                     width: parent.width
                     theme: page.theme
@@ -229,14 +209,6 @@ Item {
                         x: page.theme.gap
                         y: page.theme.px(12)
                         spacing: page.theme.gapSmall
-
-                        AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "body"
-                            text: "到点未确认时，会通知这位家人"
-                            wrapMode: Text.WordWrap
-                        }
 
                         Field {
                             id: contactName
@@ -331,7 +303,6 @@ Item {
                             width: parent.width
                             theme: page.theme
                             title: "暂停所有提醒"
-                            subtitle: Stub.paused ? "已暂停" : "住院、外出时用"
                             checked: Stub.paused
                             onToggled: function (value) { page.setPaused(value) }
                         }
@@ -366,17 +337,6 @@ Item {
                             }
                         }
 
-                        AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "label"
-                            color: page.theme.primaryInk
-                            text: (Stub.paused ? "提醒已暂停到 " + Fmt.dayHourText(Stub.pausedUntilMs)
-                                               : "打开后会暂停到 " + Fmt.dayHourText(page.pauseUntilFor(page.pauseChoice)))
-                                + "，期间手机到点不弹、不催、不算漏做，到期自动恢复。"
-                            wrapMode: Text.WordWrap
-                        }
-
                         // 暂停目前只在手机上生效：云端还没有暂停接口，会照常按超时
                         // 通知家属、记未确认（见接口冻结清单 A.4「已知限制」）。不能让看护人以为全都停了。
                         AppText {
@@ -386,16 +346,6 @@ Item {
                             role: "label"
                             color: page.theme.inkSoft
                             text: "注意：暂停只对这台手机生效，家人看板上仍可能显示「未确认」。"
-                            wrapMode: Text.WordWrap
-                        }
-
-                        AppText {
-                            width: parent.width
-                            visible: !Stub.pauseReal
-                            theme: page.theme
-                            role: "label"
-                            color: page.theme.danger
-                            text: "暂停功能还在接入：现在打开只是预览界面，提醒仍会照常响。"
                             wrapMode: Text.WordWrap
                         }
                     }
@@ -669,7 +619,7 @@ Item {
                             theme: page.theme
                             role: "label"
                             color: page.theme.inkSoft
-                            text: "待上传 " + SyncVM.pendingCount + " 条记录；提醒和记录在离线时仍可使用。"
+                            text: "待上传 " + SyncVM.pendingCount + " 条记录"
                             wrapMode: Text.WordWrap
                         }
 
@@ -739,15 +689,6 @@ Item {
                             theme: page.theme
                             role: "body"
                             text: "共 " + LogVM.count + " 条，最新的在最上面"
-                            wrapMode: Text.WordWrap
-                        }
-
-                        AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "label"
-                            color: page.theme.inkSoft
-                            text: "提醒、计划、记录、设置的每一步都会记在这里。只保存在内存里，最多 200 条，重启后清空。"
                             wrapMode: Text.WordWrap
                         }
 

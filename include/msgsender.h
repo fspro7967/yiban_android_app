@@ -34,6 +34,13 @@ public:
     // 配置本地 Ollama（serverUrl 形如 http://192.168.1.100:11434）
     void setOllamaConfig(const QString &serverUrl, const QString &modelName);
 
+    // 人设 prompt：默认"颐伴"老人陪伴助手；AssistantVM 会把老人档案和最近几轮
+    // 对话拼进来。只影响发给模型的 system 消息，不动网络协议。
+    void setSystemPrompt(const QString &prompt);
+    // 只替换人设里的【老人档案】槽位，保留规则正文。
+    void setProfileContext(const QString &profile);
+    QString systemPrompt() const { return m_systemPrompt; }
+
     // 当前配置取值（供 UI 回显）
     QString apiBaseUrl() const { return m_apiBaseUrl; }
     QString apiKey() const { return m_apiKey; }
@@ -59,6 +66,8 @@ private:
 
     // 当前接入方式
     Provider m_provider = ProviderApi;
+
+    QString m_systemPrompt;
 
     // OpenAI 兼容 API 配置
     QString m_apiBaseUrl;

@@ -7,7 +7,9 @@
 
 #include <QDateTime>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVariantMap>
@@ -447,9 +449,23 @@ void SyncVM::uploadPlans()
     emit syncChanged();
 }
 
+QByteArray SyncVM::companionFingerprint() const
+{
+    QJsonArray arr;
+    const QVariantList dialogs = AppCore::instance()->companionDialogs();
+    for (const QVariant &entry : dialogs)
+        arr.append(QJsonValue::fromVariant(entry));
+    return QJsonDocument(arr).toJson(QJsonDocument::Compact);
+}
+
 void SyncVM::scheduleCompanionUpload()
 {
     if (AppCore::instance()->companionDialogs().isEmpty() || m_companionReq)
+        return;
+    // review 2026-12-16：本地保留完整快照后，内容没变就不必再传，
+    // 否则每次启动 / 每次 dialogsChanged 都会重复 PUT 同一批对话。
+    if (!m_companionLastFingerprint.isEmpty()
+            && companionFingerprint() == m_companionLastFingerprint)
         return;
     // 一轮对话结束后攒 30s 再传：每句话都全量序列化 dialogs 太浪费。
     m_companionDebounce.start();
@@ -473,6 +489,10 @@ void SyncVM::uploadCompanion()
 
     const QString deviceId = AppSettings::instance()->deviceId();
     const QVariantMap snap = core->companionSnapshot(deviceId);
+    m_companionPendingFingerprint = companionFingerprint();
+    if (!m_companionLastFingerprint.isEmpty()
+            && m_companionPendingFingerprint == m_companionLastFingerprint)
+        return; // 防抖窗口里后来又变回原样
     const QString path = QStringLiteral("/companion/snapshot?device_id=%1")
                              .arg(QString::fromUtf8(QUrl::toPercentEncoding(deviceId)));
     m_companionReq = m_http->putJson(path, QJsonObject::fromVariantMap(snap));
@@ -488,7 +508,8 @@ void SyncVM::onCompanionReply(int status, const QJsonObject &body)
     AppCore *core = AppCore::instance();
     if (status >= 200 && status < 300) {
         const QString storedAt = body.value(QLatin1String("stored_at")).toString();
-        core->markCompanionUploaded(storedAt); // unchanged:true 一样算成功
+        m_companionLastFingerprint = m_companionPendingFingerprint;
+        core->markCompanionUploaded(storedAt); // unchanged:true 一样算成功，本地历史不清
         m_companionBackoffMs = 0;
         noteSuccess();
     } else if (status == 401) {
