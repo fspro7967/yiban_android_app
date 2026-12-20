@@ -6,6 +6,7 @@
 #include "plan_intent.h"
 #include "care_phrase_pack.h"
 
+#include <QHash>
 #include <QRegularExpression>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -181,6 +182,30 @@ bool isConfirmed(const QVariantMap &occ)
 // 离到点超过这么久就不提前记：晚上的药不能在中午记成吃过了。
 constexpr qint64 kEarlyDoneMs = 60 * 60 * 1000;
 
+// 编辑计划后同一天同一序号可能复用 occurrenceId。只比较事项内容，允许正常响铃、升级。
+QVariantMap doneTarget(const QVariantMap &occ)
+{
+    QVariantMap target;
+    for (const auto *key : {"occurrenceId", "dueTs", "title", "dose", "note"})
+        target.insert(key, occ.value(key));
+    return target;
+}
+
+QHash<qint64, QVariantMap> confirmableTargets()
+{
+    auto *core = AppCore::instance();
+    QHash<qint64, QVariantMap> targets;
+    for (const auto &entry : core->occurrencesToday()) {
+        const auto occ = entry.toMap();
+        if (occ.value("canConfirm").toBool()
+            && occ.value("dueTs").toLongLong() <= core->nowMs() + kEarlyDoneMs)
+            targets.insert(occ.value("occurrenceId").toLongLong(), doneTarget(occ));
+    }
+    return targets;
+}
+
+const QString changedReminder = QStringLiteral("刚才的提醒有变化，这次没有记。请重新说一下。");
+
 } // namespace
 
 AssistantVM *AssistantVM::instance()
@@ -208,6 +233,13 @@ AssistantVM::AssistantVM(QObject *parent)
     m_confirmTimer->setSingleShot(true);
     m_confirmTimer->setInterval(10000);
     connect(m_confirmTimer, &QTimer::timeout, this, &AssistantVM::onConfirmTimeout);
+
+    connect(AppCore::instance(), &AppCore::demoModeChanged, this, [this] {
+        m_doneChoices.clear();
+        if (m_confirmPending)
+            cancelPlan();
+        setDraft({});
+    });
 
     // 反问本身念完就要 5～8 秒，所以比确认的 10 秒长。
     m_draftTimer->setSingleShot(true);
@@ -306,6 +338,7 @@ QVariantMap AssistantVM::acceptPlan(const PlanIntent::Result &result)
     const QVariantMap proposal = PlanIntent::toMap(result);
     if (!result.ok)
         return proposal;
+    m_doneChoices.clear(); // 新建提醒已接管对话，旧的选项不再有效。
     // needsClarify（有一处没听准）只能反问，不进入确认流程、不写库。
     // 只差一项的留作草稿，下一句补上就行；其余的要整句重说。
     if (result.needsClarify) {
@@ -742,24 +775,19 @@ bool AssistantVM::handleDone(const LocalIntent::Result &said, const QString &que
 
 bool AssistantVM::answerDoneChoice(const QString &answer)
 {
-    const QList<qint64> ids = m_doneChoices;
-    m_doneChoices.clear(); // 只管一句，没答上就按普通的话处理
-
-    QVariantList choices;
-    for (const QVariant &entry : AppCore::instance()->occurrencesToday()) {
-        const QVariantMap occ = entry.toMap();
-        if (ids.contains(occ.value(QStringLiteral("occurrenceId")).toLongLong())
-                && occ.value(QStringLiteral("canConfirm")).toBool())
-            choices.append(occ);
-    }
-    static const QRegularExpression ordinal(QStringLiteral("^(?:是|就)?第([一二三])[个条]?$"));
-    const QRegularExpressionMatch nth = ordinal.match(cleanVerdict(answer));
+    // 始终按刚才读出的顺序解释序号。手机、板子或同步处理过的项不能挤掉原来的位置。
+    const QVariantList choices = m_doneChoices;
+    m_doneChoices.clear();
+    static const QRegularExpression ordinal(QStringLiteral(
+        "^(?:是|就)?第([0-9]{1,3}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])[个条]?$"));
+    const auto nth = ordinal.match(cleanVerdict(answer));
     if (nth.hasMatch()) {
-        const int i = PlanIntent::numberValue(nth.captured(1)) - 1;
-        if (i < choices.size()) {
-            proposeDone(choices.at(i).toMap());
-            return true;
-        }
+        const int number = PlanIntent::numberValue(nth.captured(1));
+        if (number > 0 && number <= choices.size())
+            proposeDone(choices.at(number - 1).toMap());
+        else
+            emit planCancelled(QStringLiteral("刚才没有这一条，请重新说一下。"));
+        return true;
     }
 
     const LocalIntent::Result said = LocalIntent::parseTopic(answer);
@@ -783,19 +811,35 @@ bool AssistantVM::answerDoneChoice(const QString &answer)
 
 void AssistantVM::askWhichDone(const QVariantList &choices)
 {
+    const auto current = confirmableTargets();
     QStringList names;
+    m_doneChoices.clear();
     for (const QVariant &entry : choices) {
         const QVariantMap occ = entry.toMap();
-        m_doneChoices.append(occ.value(QStringLiteral("occurrenceId")).toLongLong());
+        const auto target = doneTarget(occ);
+        if (current.value(target.value("occurrenceId").toLongLong()) != target)
+            continue;
+        m_doneChoices.append(target);
         names << occurrenceText(occ);
+    }
+    if (names.size() < 2) {
+        m_doneChoices.clear();
+        emit planCancelled(changedReminder);
+        return;
     }
     emit planClarify(QStringLiteral("您说的是哪一条？") + names.join(QStringLiteral("，还是")) + QStringLiteral("？"));
 }
 
 void AssistantVM::proposeDone(const QVariantMap &occurrence)
 {
+    const auto target = doneTarget(occurrence);
+    if (confirmableTargets().value(target.value("occurrenceId").toLongLong()) != target) {
+        emit planCancelled(changedReminder);
+        return;
+    }
     proposeAction({ { QStringLiteral("action"), QStringLiteral("done") },
-                    { QStringLiteral("occurrenceId"), occurrence.value(QStringLiteral("occurrenceId")) } },
+                    { QStringLiteral("occurrenceId"), target.value("occurrenceId") },
+                    { QStringLiteral("target"), target } },
                   QStringLiteral("%1，给您记成做完了，对吗？").arg(occurrenceText(occurrence)));
 }
 
@@ -815,8 +859,13 @@ void AssistantVM::runAction(const QVariantMap &action)
     const int amount = action.value(QStringLiteral("amount")).toInt();
 
     if (kind == QStringLiteral("done")) {
+        const auto id = action.value("occurrenceId").toLongLong();
+        if (id <= 0 || confirmableTargets().value(id) != action.value("target").toMap()) {
+            emit planCancelled(changedReminder);
+            return;
+        }
         QString error;
-        if (core->confirm(action.value(QStringLiteral("occurrenceId")).toLongLong(), &error))
+        if (core->confirm(id, &error))
             emit planConfirmed(QStringLiteral("好的，记下了"));
         else // 确认前在首页点掉了、过了零点等：如实说没记
             emit planCancelled(QStringLiteral("没有再记：%1").arg(facadeErrorText(error)));

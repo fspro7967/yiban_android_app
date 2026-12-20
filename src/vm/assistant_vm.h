@@ -189,6 +189,6 @@ private:
     QVariantList m_memory;
     PlanIntent::Result m_draft;          // 反问后的草稿，missing 为空表示没有
     bool m_draftReasked = false;         // 答非所问只重问一次
-    QList<qint64> m_doneChoices;         // 刚问过"是哪一条"的几条提醒，只管下一句
+    QVariantList m_doneChoices;         // 刚问过"是哪一条"的几条提醒，只管下一句
     QVariantMap m_pendingPlan;           // W1-5：待确认提案，确认前绝不写库
 };
