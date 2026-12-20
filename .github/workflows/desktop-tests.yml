@@ -62,13 +62,15 @@ jobs:
       - name: Build
         run: cmake --build build -j2
 
-      # 合入外设板代码后，这两项必须真的注册上，不能因为缺模块而少跑。
-      - name: Check board tests are registered
+      # 确保外设板和全屏点击测试已注册。
+      - name: Check board and overlay tests are registered
         if: hashFiles('tests/tst_wifi.cpp') != ''
         run: |
           ctest --test-dir build -N | tee ctest-list.log
           grep -q wifi_board ctest-list.log
           grep -q board_flow ctest-list.log
+          grep -q board_ble ctest-list.log
+          grep -q overlay_clicks ctest-list.log
 
       - name: Run all tests
         env:
