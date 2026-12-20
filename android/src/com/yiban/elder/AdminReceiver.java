@@ -13,7 +13,7 @@ import android.util.Log;
  *   adb shell dpm set-device-owner com.yiban.elder/.AdminReceiver
  * 使用。设上之后把本应用加进 lock-task 白名单，startLockTask 不再弹系统确认。
  *
- * 前提：测试机上不能有账号（可能要清机），见 1124TODO V-4。
+ * 前提：测试机上不能有账号（可能要清机），见 待办_1124_总清单 V-4。
  * 不是 device owner 的机器上这些回调不会被触发，现有 startLockTask 的
  * try/catch 会安全降级为屏幕固定。
  */

@@ -750,7 +750,7 @@ void SyncVM::onReply(quint64 requestId, int status, const QJsonObject &body)
         m_uploadReq = 0;
         if (ok) {
             // accepted 里的都算已提交（applied=false 是服务端去重，同样
-            // 不需要再传）；rejected 按 retryable 分流（1124TODO B2-1）：
+            // 不需要再传）；rejected 按 retryable 分流（待办_1124_总清单 B2-1）：
             //   * false 或字段缺失（旧云端）→ 终态过期，不无限重放；
             //   * true（busy / internal_error）→ 留在队列，按退避下一轮重发。
             QVariantList accepted = ackedFromServer(

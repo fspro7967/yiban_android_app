@@ -108,7 +108,7 @@ events(event_id TEXT PRIMARY KEY, occurrence_id INTEGER, action TEXT, ts INTEGER
 
 ## 8. 2026-11-23 增量：同步队列、事件上限、升级链
 
-按 `agent/1118TODO.md` 里 B1 的 P0 清单做完三件，接口定义同步登记到 `agent/接口冻结清单.md` 附录 A。
+按 `agent/待办_1118_旧清单.md` 里 B1 的 P0 清单做完三件，接口定义同步登记到 `agent/接口冻结清单.md` 附录 A。
 
 ### 8.1 I1 同步队列（`AppCore`）
 
@@ -165,7 +165,7 @@ events(event_id TEXT PRIMARY KEY, occurrence_id INTEGER, action TEXT, ts INTEGER
 
 ## 9. 2026-11-27 增量：统计趋势（I4）与暂停模式（B1-1 / B1-2）
 
-对应 `1124TODO` 里标了"这周做完"的 B1 项。接口登记见 `agent/接口冻结清单.md` 附录 A.3 / A.4。
+对应 `待办_1124_总清单` 里标了"这周做完"的 B1 项。接口登记见 `agent/接口冻结清单.md` 附录 A.3 / A.4。
 
 ### 9.1 统计趋势（B1-1，I4）
 

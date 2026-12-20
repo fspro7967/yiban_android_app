@@ -100,7 +100,7 @@ revision 只能挡住切换那一刻正在路上的按键，切换之后的按�
 
 光删掉判断不够：前台服务目前在 S3 上线后才启动，进程被冻住时 S3 根本上不了线；而且 Android 14 的 connectedDevice 前台服务需要前置权限，Wi-Fi 版不申请蓝牙权限，manifest 里也没有 `CHANGE_NETWORK_STATE`，`startForeground` 会抛异常并被静默吞掉。
 
-**改法**：`resume()` 监听成功时（App 在前台）就启动前台服务，`forget()` 时停；manifest 加 `CHANGE_NETWORK_STATE`；通知文案去掉"蓝牙"；按 B2‑2 验收标准真机实测。暂不做的话，在 `agent/1124TODO.md` 的 B2‑2 下登记"Wi-Fi 演示构建暂不满足"。如果 Wi-Fi 版是交付主路径，本条应升为 P0。
+**改法**：`resume()` 监听成功时（App 在前台）就启动前台服务，`forget()` 时停；manifest 加 `CHANGE_NETWORK_STATE`；通知文案去掉"蓝牙"；按 B2‑2 验收标准真机实测。暂不做的话，在 `agent/待办_1124_总清单.md` 的 B2‑2 下登记"Wi-Fi 演示构建暂不满足"。如果 Wi-Fi 版是交付主路径，本条应升为 P0。
 
 ### B. 不带密钥就能把 App 内存撑爆
 
@@ -116,9 +116,9 @@ revision 只能挡住切换那一刻正在路上的按键，切换之后的按�
 
 `src/comm/wifi_link.cpp`（只有 3 条路由）、`src/vm/board_vm.cpp:124`
 
-`WifiLink` 从不发出 `home/alarm`，BoardVM 的板子呼救分支在 Wi-Fi 构建里永远走不到；`POST /home/alarm` 返回 404（实跑）。`agent/1124TODO.md` 把 B2‑6"板子呼救键"记为完成，冻结清单也登记了 `home/alarm`。PR 描述和 README 都没提。
+`WifiLink` 从不发出 `home/alarm`，BoardVM 的板子呼救分支在 Wi-Fi 构建里永远走不到；`POST /home/alarm` 返回 404（实跑）。`agent/待办_1124_总清单.md` 把 B2‑6"板子呼救键"记为完成，冻结清单也登记了 `home/alarm`。PR 描述和 README 都没提。
 
-**改法**：二选一并写进 PR 描述和 README：加 `POST /home/alarm` 路由（S3 角色、鉴权、校验，复用现有 SOS 分支，补单测）；或者明确写"Wi-Fi 演示版不支持板上呼救，请用手机 SOS"，同步更新 1124TODO。
+**改法**：二选一并写进 PR 描述和 README：加 `POST /home/alarm` 路由（S3 角色、鉴权、校验，复用现有 SOS 分支，补单测）；或者明确写"Wi-Fi 演示版不支持板上呼救，请用手机 SOS"，同步更新 待办_1124_总清单。
 
 ### D. 推迟满 3 次后长按，板端仍收到"成功"
 
@@ -146,7 +146,7 @@ revision 只能挡住切换那一刻正在路上的按键，切换之后的按�
 | 2 | C3 完全依附 S3：S3 掉线 15 秒后 `resetDisplay` 让 C3 灯也熄灭；只有 C3 在线时提醒推不下去（实跑）。若是设计如此，请在 README/UI 写明 | `wifi_link.cpp:44-52、159` |
 | 3 | 雷达超时时伪造一条空 presence，管理后台"最近收到"显示一条板子没发过的消息（实跑） | `wifi_link.cpp:64`、`board_vm.cpp:93` |
 | 4 | Wi-Fi HTTP 板协议（路由、请求头、字段类型、revision、`occurrence_id=-1` 演示回执、各状态码）和新增的 `state="cleared"` 在仓库内都没有文档；presence 必须是整数 0/1，发布尔值就 400，且 400 不留任何日志 | `wifi_link.cpp:83-93`、`docs/端上接口规范_v1.1.md` §4.8 |
-| 5 | BoardVM 共用路径改变了 BLE 行为（只推一条、ack 需匹配 id 和设备名、新增 cleared），PR 描述只写"缺文件回退 BLE"；不匹配的 ack 静默丢弃不留日志；`tools/fake_board.py --ack` 说明和 1124TODO B2‑5/B2‑6 未同步 | `board_vm.cpp:107-109、240-247` |
+| 5 | BoardVM 共用路径改变了 BLE 行为（只推一条、ack 需匹配 id 和设备名、新增 cleared），PR 描述只写"缺文件回退 BLE"；不匹配的 ack 静默丢弃不留日志；`tools/fake_board.py --ack` 说明和 待办_1124_总清单 B2‑5/B2‑6 未同步 | `board_vm.cpp:107-109、240-247` |
 | 6 | 共享密钥：空串时鉴权失效；明文常量编进 `.so` 可被 `strings` 取出；持密钥者先 GET display 再 POST ack 即可代替老人确认用药。演示原型可接受，但 README 应写明"持密钥者可代为确认"和"App 在所有网络上常开监听" | `wifi_link.cpp:17`、`README.md:285` |
 | 7 | `X-Board-Role` 客户端自报且缺省当 S3：C3 不带头就会把 S3 显示为在线 | `wifi_link.cpp:68-78` |
 | 8 | 真机首页状态条只看 S3，C3 离线仍显示绿色"设备已连接"；8080 被占用与手动关闭监听显示成同一状态，"关闭 Wi-Fi 监听"重启后失效 | `HomePage.qml:224-236`、`board_vm.cpp:204` |
@@ -176,7 +176,7 @@ revision 只能挡住切换那一刻正在路上的按键，切换之后的按�
 
 1. 按[方案文档](方案_PR19_统一当前提醒来源.md)修 §2 三条，手机端和灯板在同一个 PR 里改，并补方案 §6 的测试。
 2. §3.B 加请求体上限和限速（两行配置）。
-3. §3.A、§3.C 两条都要有交代：要么补上（前台服务 / `/home/alarm`），要么在 README、PR 描述和 `agent/1124TODO.md` 明确登记为 Wi-Fi 演示版的已知限制。
+3. §3.A、§3.C 两条都要有交代：要么补上（前台服务 / `/home/alarm`），要么在 README、PR 描述和 `agent/待办_1124_总清单.md` 明确登记为 Wi-Fi 演示版的已知限制。
 4. PR 描述补一句：BoardVM 的单条推送和 ack 过滤同样改变了 BLE 路径的行为。
 
 其余条目可以合并后再跟进。

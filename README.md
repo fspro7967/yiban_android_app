@@ -64,14 +64,13 @@ cmake --build build-desktop -j6
 ./build-desktop/yiban_android_app
 ```
 
-单元测试（facade 契约：状态机、ID 编码、错误码、事件去重）：
+单元和界面测试（状态机、同步、提醒与呼救流程、语音逻辑、外设板链路等）：
 
 ```bash
 cmake -S . -B build-verify -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_PREFIX_PATH=/opt/Qt/6.11.1/gcc_64 -DBUILD_TESTING=ON
-cmake --build build-verify --target tst_app_core tst_connection_probe -j6
-QT_QPA_PLATFORM=offscreen ./build-verify/tests/tst_app_core
-QT_QPA_PLATFORM=offscreen ./build-verify/tests/tst_connection_probe
+cmake --build build-verify -j6
+QT_QPA_PLATFORM=offscreen ctest --test-dir build-verify --output-on-failure
 ```
 
 Android APK（Qt 6.11.1 Android arm64 kit，需 SDK/NDK 与 JDK）：
@@ -215,10 +214,10 @@ src/vm/
   log_vm.*              LogVM：操作日志 entries/count/note/clear（管理后台用）
   board_vm.*            BoardVM：外设板（雷达 + 灯板 + 确认键）的扫描/绑定/连接状态，给管理后台看
   assistant_vm.*        AssistantVM：大模型接入配置 + ask/replyReady（云端 API 或 Ollama）
-  app_core.*            端上数据核心（demo 内存实现，B1 换 SQLite + 状态机）
+  app_core.*            端上数据核心（SQLite 落库、状态机、升级链、暂停）
   facade_errors.h       错误码 → 中文文案
 src/comm/
-  http_client.*         唯一 HTTP 落点（当前只有离线实现，B2 补真实客户端）
+  http_client.*         唯一 HTTP 落点
   connection_probe.*    管理后台“测试连接”：对服务器地址真发一次请求
   device_link.*         到外设板的链路抽象：send/received/isUp，一行一条 JSON 的编码与拼行
   ble_link.*            DeviceLink 的 BLE 实现：串口透传服务、主机心跳、绑定与自动重连
@@ -228,7 +227,7 @@ include/ + src/
                         两个都是从旧项目带过来的，QML 不直接碰；devicehandler 里的音频流控和
                         BoardProtocol 是旧项目音频板的东西，本项目的外设板不负责音频，用不到
 tests/
-  tst_app_core.cpp      facade 契约单测（24 例）
+  tst_app_core.cpp      facade 契约单测
   tst_connection_probe.cpp  测试连接的探测逻辑（本机假服务器，不需要外网）
   tst_device_link.cpp   外设板链路的分行与解析（拆包、粘包、脏行、超长行）
 tools/
@@ -273,14 +272,14 @@ qml 页面 ──调用──▶ ReminderVM / PlanVM / RecordVM / SyncVM / Devic
 - 锁屏/灭屏的到点提醒走 **系统精确闹钟 + full-screen intent**（`android/src/com/yiban/elder/`）：
   到点由 `AlarmReceiver` 弹全屏通知，锁屏也会亮屏并把应用顶上来；`BootReceiver` 负责关机重启后重建闹钟。
   没有引入前台服务——精确闹钟已经够用，常驻通知对老人是噪音。细节见
-  [`agent/B2-交付说明.md`](agent/B2-交付说明.md)。
+  [`agent/B2_交付说明.md`](agent/B2_交付说明.md)。
 - 无 TalkBack 读屏支持：Qt QML 的无障碍树在 Android 上能力有限；本设计以大字、高对比、
   语音播报为主要补偿手段。
-- 真实数据与演示数据都只存在内存；演示数据由 `AppCore::seedDemo()` 预置，启动时只生成演示快照，
-  真实数据域默认为空。切换演示模式只在两个内存快照间切换，不会互相覆盖；重启应用后都恢复默认。
+- 当前进度和待办见 [`agent/待办_1124_总清单.md`](agent/待办_1124_总清单.md) 开头的快照。
+- 真实数据（计划、记录、事件、紧急联系人）落在本机 SQLite，重启保留；演示数据由 `AppCore::seedDemo()` 预置，
+  和真实数据域分开，切换演示模式不会互相覆盖。
   设备级设置（语音开关、夜间安静、服务器地址、配对 token）已用 `QSettings` 落盘
   （`src/comm/app_settings.cpp`），重启后保持；字号档位仍只在内存里，属 QML 侧状态。
-  管理后台改的紧急联系人仍只改内存，等后端 profile 接口。
 - 语音依赖设备 TTS 引擎；`AndroidManifest.xml` 已加 Android 11+ 的 `TTS_SERVICE` 查询声明。
 - 设置页的「叫一声就应」是唤醒词监听（AG2 · S4）：默认关闭，打开后会在本机听「小伴小伴」，
   喊一声应「我在」，接着说一句话会交给系统语音识别并转给对话助手。
@@ -331,10 +330,8 @@ qml 页面 ──调用──▶ ReminderVM / PlanVM / RecordVM / SyncVM / Devic
 ## 验证
 
 - `qmllint -s qml/*.qml`：无语法错误（facade 单例的误报见“运行”一节说明）。
-- `tests/tst_app_core`：16 例全绿（状态机、ID 编码、错误码、事件去重、演示/真实数据域隔离）；
-  `CTest` 集成，`BUILD_TESTING=ON`（默认）即可跑。
-- `tests/tst_platform`：4 例，锁两件事——平台层在桌面构建下必须是安全空实现（不能把 PC 跑崩），
-  以及 `QSettings` 里的设置/`device_id` 能跨“重启”保持。
+- `ctest`：18 组全绿（2026-12-20，桌面 Qt 6.11.1）；`BUILD_TESTING=ON`（默认）即可跑，
+  组名以 `ctest -N` 为准。
 - 桌面 `build-desktop` 编译通过，离屏启动无 QML 运行时错误。
 - Android `build` 的 `apk` 目标构建通过，产物 `build/android-build/yiban_android_app.apk`。
 - 14 张页面截图 412×915，由开发构建的截图钩子生成（`YIBAN_DEV_SHOTS=ON`，

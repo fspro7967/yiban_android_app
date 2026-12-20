@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""稳定性 chaos 自检：断网补传 / 重启不丢 / 改时间 / 连点（1124TODO B2-3）。
+"""稳定性 chaos 自检：断网补传 / 重启不丢 / 改时间 / 连点（待办_1124_总清单 B2-3）。
 
 四项可单独跑，也可一次跑完，每项输出 PASS / FAIL / MANUAL 和关键数字：
 
@@ -213,7 +213,7 @@ CASES = {
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="CareMate 稳定性 chaos 自检（1124TODO B2-3）")
+    parser = argparse.ArgumentParser(description="CareMate 稳定性 chaos 自检（待办_1124_总清单 B2-3）")
     parser.add_argument("--case", choices=list(CASES), help="只跑一项")
     parser.add_argument("--all", action="store_true", help="跑全部四项")
     parser.add_argument("--adb", help="adb 可执行文件路径")
