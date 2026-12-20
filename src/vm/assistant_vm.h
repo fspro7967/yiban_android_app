@@ -1,7 +1,9 @@
 #pragma once
 
+#include "local_intent.h"
 #include "plan_intent.h"
 
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QVariantList>
@@ -51,6 +53,7 @@ class AssistantVM : public QObject
     // W1-5：正在等老人确认建计划提案。QML 据此显示大字确认卡并开始播报。
     Q_PROPERTY(bool confirmPending READ confirmPending NOTIFY confirmPendingChanged)
     // W1-5：当前待确认的提案（含 confirmText），点确认前绝不写库。
+    // 建提醒没有 action 字段；W2-2 的记录类带 action：done / water / sleep_start / sleep_end / activity。
     // 反问后还差一项的草稿：为真时下一句只用来补那一项。
     Q_PROPERTY(bool draftPending READ draftPending NOTIFY draftChanged)
     Q_PROPERTY(QVariantMap pendingPlan READ pendingPlan NOTIFY pendingPlanChanged)
@@ -81,6 +84,8 @@ public:
                                    const QString &model);
     Q_INVOKABLE bool saveOllamaConfig(const QString &serverUrl, const QString &model);
     // 异步。成功走 replyReady，失败走 failed；上一句没回完时再问会被拒绝（ai_busy）。
+    // W2-2：查今天安排、说做完了、记喝水 / 睡觉 / 活动在本地办，不发模型，断网也能用；
+    // 查询直接走 replyReady，写操作走和建计划相同的 planProposed → 确认。
     Q_INVOKABLE void ask(const QString &text);
 
     // W1 文字建计划：本地解析成"意图+槽位"，只返回提案，不写库。
@@ -114,7 +119,10 @@ signals:
     void crisisPendingChanged();
     void sentRequestCountChanged();
     void replyReady(const QString &question, const QString &reply);
+    // 没聊成。message 是念给老人听的话，不含技术词；原因写进操作日志并走 failureDetail。
     void failed(const QString &message);
+    // 技术原因，只给管理后台的看护人看，不播报。
+    void failureDetail(const QString &detail);
     void commandRejected(const QString &code, const QString &message);
     void toast(const QString &text);
     // W2-1：危机话在发模型之前被本地规则拦下。text 是老人原话，reply 是"要不要叫家人"的问句。
@@ -157,6 +165,15 @@ private:
     QVariantMap answerDraft(const QString &answer);
     void setDraft(const PlanIntent::Result &draft); // 传空 Result = 清掉
     void onConfirmTimeout();
+    // W2-2：本地能办的就地办掉并返回 true；返回 false 交给大模型闲聊。
+    bool handleLocal(const QString &question);
+    bool handleDone(const LocalIntent::Result &said, const QString &question);
+    bool answerDoneChoice(const QString &answer);
+    QString todayText() const;
+    void askWhichDone(const QVariantList &choices);
+    void proposeDone(const QVariantMap &occurrence);
+    void proposeAction(QVariantMap action, const QString &confirmText);
+    void runAction(const QVariantMap &action); // 只从 confirmPlan() 进来
 
     MsgSender *m_sender = nullptr;
     QTimer *m_confirmTimer = nullptr;   // W1-5：10 秒没回应自动取消
@@ -172,5 +189,6 @@ private:
     QVariantList m_memory;
     PlanIntent::Result m_draft;          // 反问后的草稿，missing 为空表示没有
     bool m_draftReasked = false;         // 答非所问只重问一次
+    QList<qint64> m_doneChoices;         // 刚问过"是哪一条"的几条提醒，只管下一句
     QVariantMap m_pendingPlan;           // W1-5：待确认提案，确认前绝不写库
 };

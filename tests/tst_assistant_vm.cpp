@@ -8,10 +8,17 @@
 #include <QtTest/QtTest>
 
 #include <QCoreApplication>
+#include <QRegularExpression>
+#include <QSettings>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 
 #include "assistant_vm.h"
 #include "app_core.h"
+#include "local_intent.h"
+
+using LocalIntent::Kind;
+Q_DECLARE_METATYPE(LocalIntent::Kind)
 
 class TestAssistantVm : public QObject
 {
@@ -60,10 +67,66 @@ private slots:
     void draftReplacedByFullSentence();  // 说了完整的新提醒就用新的
     void confirmParticles_data();
     void confirmParticles();             // "好呀/好嘛/行呗"算同意，"是嘛"不算
+
+    // W2-2 本地意图 / W2-3 断网话术
+    void localParse_data();
+    void localParse();
+    void todayAnsweredLocally();
+    void waterNeedsConfirm();
+    void waterStopsAtGoal();
+    void sleepAndActivityRecorded();
+    void doneNeedsConfirm();
+    void doneAsksWhichOne();
+    void doneNotGuessed();
+    void localWorksWhileModelBusy();
+    void localNotInModelMemory();
+    void doneChoiceDroppedByCrisis();
+    void failureHasNoTechnicalWords_data();
+    void failureHasNoTechnicalWords();
+
+private:
+    // 今天 hour 点，秒为 0；配合 setClockForTests 固定"现在"。
+    static qint64 todayAt(int hour, int minute = 0)
+    {
+        return QDateTime(QDate::currentDate(), QTime(hour, minute)).toMSecsSinceEpoch();
+    }
+    static void freshAt(int hour, int minute = 0)
+    {
+        AppCore::instance()->resetStorage();
+        AppCore::instance()->setClockForTests(todayAt(hour, minute));
+    }
+    static void addDaily(const QString &title, const QString &time, bool allowLate = true)
+    {
+        const QVariantMap rule { { QStringLiteral("kind"), QStringLiteral("daily") },
+                                 { QStringLiteral("times"), QStringList { time } } };
+        QVERIFY(AppCore::instance()->createPlan({ { QStringLiteral("title"), title },
+                                                  { QStringLiteral("rule"), rule },
+                                                  { QStringLiteral("allowLate"), allowLate } }) > 0);
+    }
+    static QString stateOf(const QString &title, int nth = 0)
+    {
+        for (const QVariant &entry : AppCore::instance()->occurrencesToday()) {
+            const QVariantMap occ = entry.toMap();
+            if (occ.value(QStringLiteral("title")).toString() == title && nth-- == 0)
+                return occ.value(QStringLiteral("state")).toString();
+        }
+        return {};
+    }
+
+    QTemporaryDir m_settingsDir;
+
+private slots:
+    void init() { QSettings().clear(); }
+    void cleanup() { AppCore::instance()->setClockForTests(0); }
 };
 
 void TestAssistantVm::initTestCase()
 {
+    // saveApiConfig 会写 QSettings：指到临时目录，绝不覆盖开发机上真实的 AI 设置。
+    QVERIFY(m_settingsDir.isValid());
+    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, m_settingsDir.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("yiban-test"));
+    QCoreApplication::setApplicationName(QStringLiteral("tst_assistant_vm"));
     // 用隔离的测试库，绝不碰用户真实数据。
     AppCore::instance()->resetStorage();
 }
@@ -683,6 +746,333 @@ void TestAssistantVm::confirmParticles()
     vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
     vm->ask(answer);
     QCOMPARE(AppCore::instance()->plans().size(), before + (created ? 1 : 0));
+}
+
+// ---- W2-2 本地意图 / W2-3 断网话术 ----
+
+void TestAssistantVm::localParse_data()
+{
+    QTest::addColumn<Kind>("kind");
+    QTest::addColumn<int>("amount");
+    QTest::addColumn<QString>("topic");
+    const auto row = [](const char *text, Kind kind, int amount = 1, const char *topic = "") {
+        QTest::newRow(text) << kind << amount << QString::fromUtf8(topic);
+    };
+    for (const char *t : { "我今天还要干啥", "今天还要干什么？", "今天还有什么事", "我今天有啥安排",
+                           "今天有什么提醒吗", "接下来要做什么呀", "我还有什么没做", "今天的安排",
+                           "今天的安排是什么", "看看今天有哪些提醒", "今天的药吃完了吗", "今天还有药没吃吗",
+                           "今天要吃什么药", "今天还剩什么事没做" })
+        row(t, Kind::TodayQuery);
+    for (const char *t : { "我刚喝了杯水", "我喝了杯水。", "喝水了", "我喝了一杯温水", "刚喝完水",
+                           "我喝过水了", "水我喝了", "水喝完了", "我今天喝水了" })
+        row(t, Kind::Water);
+    row("我刚喝了两杯水", Kind::Water, 2);
+    row("又喝了2杯水", Kind::Water, 2);
+    for (const char *t : { "我要睡了", "我睡觉了", "我去睡觉了", "该睡觉了", "我准备睡觉啦" })
+        row(t, Kind::SleepStart);
+    for (const char *t : { "我睡醒了", "我起床了", "刚睡醒了", "我醒了" })
+        row(t, Kind::SleepEnd);
+    row("我散步回来了", Kind::Activity, 15);
+    row("我散完步了", Kind::Activity, 15);
+    row("我刚去散步了", Kind::Activity, 15);
+    row("我散了半个小时步", Kind::Activity, 30);
+    row("我刚散步20分钟", Kind::Activity, 20);
+    row("我出去散步了一个半小时", Kind::None);
+    row("家务做完了", Kind::Activity, 10);
+    row("我刚扫完地", Kind::Activity, 10);
+    row("药我吃过了", Kind::MarkDone, 1, "药");
+    row("我吃过药了", Kind::MarkDone, 1, "药");
+    row("我刚吃了药", Kind::MarkDone, 1, "药");
+    row("降压药吃了", Kind::MarkDone, 1, "降压药");
+    row("我把降压药吃了", Kind::MarkDone, 1, "降压药");
+    row("降压药我已经吃过了", Kind::MarkDone, 1, "降压药");
+    row("早上的降压药吃过了", Kind::MarkDone, 1, "降压药");
+    row("我吃了两片降压药", Kind::MarkDone, 1, "降压药");
+    row("血压量过了", Kind::MarkDone, 1, "血压");
+    row("我量完血压了", Kind::MarkDone, 1, "血压");
+    row("降压药吃过啦", Kind::MarkDone, 1, "降压药");
+    row("吃过了", Kind::MarkDone);
+
+    // 不能误记：没做、想做、问句、别人、闲聊。
+    for (const char *t : { "我想喝水", "我要喝水", "我喝水", "水喝了吗", "我还没喝水", "没喝水了",
+                           "别忘了喝水", "喝水了吗", "我女儿喝了杯水", "我今天喝了三杯水", "喝了十杯水",
+                           "我喝了杯茶", "药还没吃", "我没吃药", "药吃了吗", "我女儿吃过药了",
+                           "老伴把药吃了", "药吃了一半", "要不要吃药了", "我不想吃药了",
+                           "我去散步了", "我想去散步", "我睡不着", "我不想睡了", "我昨晚没睡好",
+                           "今天干啥了", "你今天要干啥", "今天有什么新闻", "今天天气怎么样",
+                           "我女儿今天要干啥", "明天要干啥", "给我讲个笑话", "今天想出去走走",
+                           "降压药改到九点", "", "吃" })
+        row(t, Kind::None);
+}
+
+void TestAssistantVm::localParse()
+{
+    QFETCH(Kind, kind);
+    QFETCH(int, amount);
+    QFETCH(QString, topic);
+    const LocalIntent::Result got = LocalIntent::parse(QString::fromUtf8(QTest::currentDataTag()));
+    QCOMPARE(int(got.kind), int(kind));
+    QCOMPARE(got.amount, amount);
+    QCOMPARE(got.topic, topic);
+}
+
+void TestAssistantVm::todayAnsweredLocally()
+{
+    freshAt(10);
+    AssistantVM vm;
+    QSignalSpy reply(&vm, &AssistantVM::replyReady);
+    const auto answer = [&] {
+        reply.clear();
+        vm.ask(QStringLiteral("我今天还要干啥"));
+        return reply.count() == 1 ? reply.at(0).at(1).toString() : QString();
+    };
+    QVERIFY(answer().contains(QStringLiteral("没有安排")));
+
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("11:00"));
+    QCOMPARE(answer(), QStringLiteral("今天还有1件事：早上11点吃降压药。"));
+    addDaily(QStringLiteral("测血压"), QStringLiteral("18:00"));
+    addDaily(QStringLiteral("喝牛奶"), QStringLiteral("20:30"));
+    const QString three = answer();
+    QVERIFY(three.startsWith(QStringLiteral("今天还有3件事：早上11点吃降压药，晚上18点测血压")));
+    QVERIFY2(three.size() <= 40, qPrintable(three)); // 播报超过 40 字会被截断
+
+    for (const QVariant &occ : AppCore::instance()->occurrencesToday())
+        QVERIFY(AppCore::instance()->confirm(occ.toMap().value(QStringLiteral("occurrenceId")).toLongLong()));
+    QVERIFY(answer().contains(QStringLiteral("都做完了")));
+    QCOMPARE(vm.sentRequestCount(), 0);
+    QVERIFY(!vm.confirmPending()); // 只是查，不用确认
+}
+
+void TestAssistantVm::waterNeedsConfirm()
+{
+    freshAt(10);
+    AppCore *core = AppCore::instance();
+    AssistantVM vm;
+    QSignalSpy proposed(&vm, &AssistantVM::planProposed);
+    QSignalSpy confirmed(&vm, &AssistantVM::planConfirmed);
+    QSignalSpy cancelled(&vm, &AssistantVM::planCancelled);
+
+    vm.ask(QStringLiteral("我刚喝了两杯水"));
+    QCOMPARE(proposed.count(), 1);
+    QVERIFY(vm.confirmPending());
+    QCOMPARE(core->waterCups(), 0);        // 确认前不记
+    vm.ask(QStringLiteral("对"));
+    QCOMPARE(core->waterCups(), 2);
+    QCOMPARE(core->records().size(), 2);   // 一杯一条
+    vm.confirmPlan();                      // 连点不重复记
+    QCOMPARE(core->waterCups(), 2);
+    QCOMPARE(confirmed.count(), 1);
+
+    vm.ask(QStringLiteral("我喝了杯水"));
+    vm.ask(QStringLiteral("不对"));
+    QCOMPARE(core->waterCups(), 2);
+    QCOMPARE(cancelled.count(), 1);
+    QVERIFY(cancelled.at(0).at(0).toString().contains(QStringLiteral("不记")));
+
+    vm.ask(QStringLiteral("我喝了杯水"));
+    vm.onConfirmTimeout();
+    QCOMPARE(core->waterCups(), 2);
+    QCOMPARE(core->plans().size(), 0);     // 不会走到建计划
+    QCOMPARE(vm.sentRequestCount(), 0);
+}
+
+void TestAssistantVm::waterStopsAtGoal()
+{
+    freshAt(10);
+    AppCore *core = AppCore::instance();
+    AssistantVM vm;
+    QSignalSpy reply(&vm, &AssistantVM::replyReady);
+    for (int i = 0; i < core->waterGoal() - 1; ++i)
+        core->addRecord(QStringLiteral("water"), 1, QStringLiteral("杯"));
+    vm.ask(QStringLiteral("我刚喝了三杯水"));
+    QVERIFY(vm.pendingPlan().value(QStringLiteral("confirmText")).toString().contains(QStringLiteral("记1杯")));
+    vm.ask(QStringLiteral("对"));
+    QCOMPARE(core->waterCups(), core->waterGoal()); // 说的 = 存的
+    vm.ask(QStringLiteral("我喝了杯水"));
+    QVERIFY(!vm.confirmPending());
+    QCOMPARE(reply.count(), 1);
+    QCOMPARE(core->waterCups(), core->waterGoal());
+}
+
+void TestAssistantVm::sleepAndActivityRecorded()
+{
+    freshAt(10);
+    AppCore *core = AppCore::instance();
+    AssistantVM vm;
+    vm.ask(QStringLiteral("我要睡了"));
+    vm.ask(QStringLiteral("对"));
+    QCOMPARE(core->sleepStartText(), QStringLiteral("10:00"));
+    core->setClockForTests(todayAt(11, 30));
+    vm.ask(QStringLiteral("我睡醒了"));
+    vm.ask(QStringLiteral("对"));
+    QCOMPARE(core->sleepMinutes(), 90);
+    vm.ask(QStringLiteral("我散了半个小时步"));
+    QCOMPARE(core->activityMinutes(), 0);
+    vm.ask(QStringLiteral("对"));
+    QCOMPARE(core->activityMinutes(), 30);
+}
+
+void TestAssistantVm::doneNeedsConfirm()
+{
+    freshAt(8, 5);
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("08:00"));
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("20:00"));
+    AssistantVM vm;
+    QSignalSpy confirmed(&vm, &AssistantVM::planConfirmed);
+    QSignalSpy cancelled(&vm, &AssistantVM::planCancelled);
+
+    vm.ask(QStringLiteral("药我吃过了"));
+    QVERIFY(vm.pendingPlan().value(QStringLiteral("confirmText")).toString()
+                .contains(QStringLiteral("早上8点吃降压药")));
+    QVERIFY(stateOf(QStringLiteral("吃降压药")) != QStringLiteral("confirmed"));
+    vm.ask(QStringLiteral("对"));
+    QCOMPARE(stateOf(QStringLiteral("吃降压药")), QStringLiteral("confirmed"));
+    QVERIFY(stateOf(QStringLiteral("吃降压药"), 1) != QStringLiteral("confirmed")); // 晚上那条不动
+    QCOMPARE(confirmed.count(), 1);
+
+    // 同一条不重复确认。
+    QSignalSpy reply(&vm, &AssistantVM::replyReady);
+    vm.ask(QStringLiteral("药我吃过了"));
+    QVERIFY(!vm.confirmPending());
+    QVERIFY(reply.at(0).at(1).toString().contains(QStringLiteral("已经记过")));
+    vm.ask(QStringLiteral("晚上的药吃过了"));
+    QVERIFY(!vm.confirmPending());
+    QVERIFY(reply.at(1).at(1).toString().contains(QStringLiteral("还没到时间")));
+
+    // 等确认时在首页点掉了：如实说没再记。
+    AppCore::instance()->setClockForTests(todayAt(20, 5));
+    vm.ask(QStringLiteral("晚上的药吃过了"));
+    QVERIFY(vm.confirmPending());
+    QVERIFY(AppCore::instance()->confirm(
+        vm.pendingPlan().value(QStringLiteral("occurrenceId")).toLongLong()));
+    vm.ask(QStringLiteral("对"));
+    QCOMPARE(confirmed.count(), 1);
+    QCOMPARE(cancelled.count(), 1);
+    QCOMPARE(vm.sentRequestCount(), 0);
+}
+
+void TestAssistantVm::doneAsksWhichOne()
+{
+    for (const QString &answer : { QStringLiteral("钙片"), QStringLiteral("是钙片"),
+                                   QStringLiteral("钙片吃过了"), QStringLiteral("第二个") }) {
+        freshAt(8, 30);
+        addDaily(QStringLiteral("吃降压药"), QStringLiteral("08:00"));
+        addDaily(QStringLiteral("吃钙片"), QStringLiteral("08:10"));
+        AssistantVM vm;
+        QSignalSpy clarify(&vm, &AssistantVM::planClarify);
+        vm.ask(QStringLiteral("药吃过了"));
+        QCOMPARE(clarify.count(), 1);
+        QVERIFY(!vm.confirmPending());       // 不猜
+        vm.ask(answer);
+        QVERIFY2(vm.confirmPending(), qPrintable(answer));
+        vm.ask(QStringLiteral("对"));
+        QCOMPARE(stateOf(QStringLiteral("吃钙片")), QStringLiteral("confirmed"));
+        QVERIFY(stateOf(QStringLiteral("吃降压药")) != QStringLiteral("confirmed"));
+    }
+
+    // "都吃了"：一次只记一条，再问一遍；答别的就放下。
+    freshAt(8, 30);
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("08:00"));
+    addDaily(QStringLiteral("吃钙片"), QStringLiteral("08:10"));
+    AssistantVM vm;
+    QSignalSpy clarify(&vm, &AssistantVM::planClarify);
+    vm.ask(QStringLiteral("药吃过了"));
+    vm.ask(QStringLiteral("都吃了"));
+    QCOMPARE(clarify.count(), 2);
+    vm.ask(QStringLiteral("我喝了杯水"));
+    QCOMPARE(vm.pendingPlan().value(QStringLiteral("action")).toString(), QStringLiteral("water"));
+    QVERIFY(vm.m_doneChoices.isEmpty());
+}
+
+void TestAssistantVm::doneNotGuessed()
+{
+    freshAt(13);
+    addDaily(QStringLiteral("吃降糖药"), QStringLiteral("12:00"), false); // 错过不能补
+    AppCore::instance()->tickForTests();
+    QCOMPARE(stateOf(QStringLiteral("吃降糖药")), QStringLiteral("missed"));
+    AssistantVM vm;
+    QSignalSpy reply(&vm, &AssistantVM::replyReady);
+    vm.ask(QStringLiteral("降糖药吃过了"));
+    QVERIFY(!vm.confirmPending());
+    QVERIFY(reply.at(0).at(1).toString().contains(QStringLiteral("不能再补记")));
+    vm.ask(QStringLiteral("感冒药吃过了"));                 // 没有这条提醒
+    QVERIFY(reply.at(1).at(1).toString().contains(QStringLiteral("没有这个药")));
+    QVERIFY(!vm.confirmPending());
+    QVERIFY(!vm.handleLocal(QStringLiteral("我吃过苹果了"))); // 闲聊，交给模型
+    QVERIFY(!vm.handleLocal(QStringLiteral("吃过了")));       // 没有正在响的提醒，多半说的是吃饭
+}
+
+void TestAssistantVm::localWorksWhileModelBusy()
+{
+    freshAt(10);
+    AssistantVM vm;
+    QSignalSpy rejected(&vm, &AssistantVM::commandRejected);
+    vm.setBusy(true);
+    vm.ask(QStringLiteral("我喝了杯水"));
+    QVERIFY(vm.confirmPending());
+    QCOMPARE(rejected.count(), 0);
+}
+
+void TestAssistantVm::localNotInModelMemory()
+{
+    freshAt(10);
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("11:00"));
+    AssistantVM vm;
+    vm.ask(QStringLiteral("我今天还要干啥"));
+    QVERIFY(vm.memory().isEmpty()); // 药名不随下一句闲聊发给大模型
+}
+
+void TestAssistantVm::doneChoiceDroppedByCrisis()
+{
+    freshAt(8, 30);
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("08:00"));
+    addDaily(QStringLiteral("吃钙片"), QStringLiteral("08:10"));
+    AssistantVM vm;
+    vm.ask(QStringLiteral("药吃过了"));
+    vm.ask(QStringLiteral("我胸口疼"));
+    QVERIFY(vm.crisisPending());
+    QVERIFY(vm.m_doneChoices.isEmpty());
+}
+
+void TestAssistantVm::failureHasNoTechnicalWords_data()
+{
+    QTest::addColumn<QString>("question");
+    QTest::addColumn<bool>("configured");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("没配置") << QStringLiteral("给我讲个笑话") << false << QStringLiteral("家里人");
+    QTest::newRow("连不上") << QStringLiteral("给我讲个笑话") << true << QStringLiteral("连不上");
+    QTest::newRow("建提醒") << QStringLiteral("提醒我吃药") << true << QStringLiteral("没有改动");
+    QTest::newRow("改提醒") << QStringLiteral("降压药改到九点") << true << QStringLiteral("没有改动");
+}
+
+void TestAssistantVm::failureHasNoTechnicalWords()
+{
+    QFETCH(QString, question);
+    QFETCH(bool, configured);
+    QFETCH(QString, expected);
+    AppCore::instance()->resetStorage();
+    AppCore::instance()->clearOperationLog();
+    AssistantVM vm;
+    if (configured) // 本机没人监听的端口：真的走一次连接失败，不出本机
+        QVERIFY(vm.saveApiConfig(QStringLiteral("http://127.0.0.1:1"), QStringLiteral("test"),
+                                 QStringLiteral("test")));
+    const int plans = AppCore::instance()->plans().size();
+    QSignalSpy failed(&vm, &AssistantVM::failed);
+    QSignalSpy detail(&vm, &AssistantVM::failureDetail);
+    vm.ask(question);
+    QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 10000);
+
+    const QString said = failed.at(0).at(0).toString();
+    QVERIFY2(said.contains(expected), qPrintable(said));
+    QVERIFY2(said.size() <= 40, qPrintable(said));
+    static const QRegularExpression technical(QStringLiteral("[A-Za-z]|配置|接口|密钥|服务器|模型|请求"));
+    QVERIFY2(!said.contains(technical), qPrintable(said));
+    QCOMPARE(detail.count(), 1); // 看护人仍看得到原因
+    QVERIFY(!detail.at(0).at(0).toString().isEmpty());
+    QCOMPARE(AppCore::instance()->plans().size(), plans);
+    for (const QVariant &entry : AppCore::instance()->operationLog()) // 日志不写对话原文
+        QVERIFY(!entry.toMap().value(QStringLiteral("text")).toString().contains(question));
+    QVERIFY(!vm.busy());
 }
 
 QTEST_MAIN(TestAssistantVm)

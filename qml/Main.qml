@@ -373,6 +373,19 @@ ApplicationWindow {
         function onToast(text) { toast.show(text) }
         function onCommandRejected(code, message) { toast.show(message) }
 
+        // 确认流程的播报放在这里，不放在后台的对话卡片里：语音说的话不一定开着那一页。
+        // tag 用 manual，夜间安静也放行，老人能听见确认问题。
+        function onPlanClarify(question) { DeviceVM.speak(question, "manual") }
+        function onPlanProposed(reply) { DeviceVM.speak(reply, "manual") }
+        function onPlanConfirmed(message) {
+            DeviceVM.speak(message, "manual")
+            toast.show(message)
+        }
+        function onPlanCancelled(message) {
+            DeviceVM.speak(message, "manual")
+            toast.show(message)
+        }
+
         // W2-1/R-4：危机话在 AssistantVM 里本地拦下，不发大模型。
         // 命中后大字显示问句（全局确认层）+ 播报，不自动拨号——
         // 误报最多多问一句，不会误拨。老人点"叫家人/打120"或回答"要"→

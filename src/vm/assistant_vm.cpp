@@ -8,6 +8,7 @@
 
 #include <QRegularExpression>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QQmlEngine>
 #include <QTimer>
 #include <QUrl>
@@ -153,6 +154,33 @@ QString crisisNextStep()
         : QStringLiteral("进入 SOS 倒计时");
 }
 
+// 念给老人听的失败说明（W2-3）：不出现技术词，并说清哪些还能用。
+QString failureText(const QString &question, bool configured)
+{
+    static const QRegularExpression planWords(QStringLiteral("改到|改成|取消.*提醒|提醒.*取消"));
+    if (PlanIntent::looksLikeCreate(question) || question.contains(planWords))
+        return QStringLiteral("提醒这件事我现在办不了，没有改动。等网好了您再说一遍。");
+    if (!configured)
+        return QStringLiteral("我还不会聊天，得请家里人先帮忙弄好。提醒和记喝水照常能用。");
+    return QStringLiteral("我这会儿连不上，聊不了天。提醒照常会响，喝水吃药也能跟我说。");
+}
+
+QString occurrenceText(const QVariantMap &occ) // "早上8点吃降压药"
+{
+    const QTime due = QDateTime::fromMSecsSinceEpoch(
+                          occ.value(QStringLiteral("dueTs")).toLongLong()).time();
+    return PlanIntent::clockText(due.hour(), due.minute())
+        + occ.value(QStringLiteral("title")).toString();
+}
+
+bool isConfirmed(const QVariantMap &occ)
+{
+    return occ.value(QStringLiteral("state")).toString() == QStringLiteral("confirmed");
+}
+
+// 离到点超过这么久就不提前记：晚上的药不能在中午记成吃过了。
+constexpr qint64 kEarlyDoneMs = 60 * 60 * 1000;
+
 } // namespace
 
 AssistantVM *AssistantVM::instance()
@@ -202,9 +230,14 @@ AssistantVM::AssistantVM(QObject *parent)
         emit replyReady(question, reply);
     });
     connect(m_sender, &MsgSender::errorOccurred, this, [this](const QString &error) {
+        const QString question = m_question;
         m_question.clear();
         setBusy(false);
-        emit failed(error);
+        // 日志只写原因，不写老人说的话。
+        AppCore::instance()->logOperation(
+            QStringLiteral("语音"), QStringLiteral("大模型没有回复：%1").arg(error));
+        emit failureDetail(error);
+        emit failed(failureText(question, configured()));
     });
     connect(AppCore::instance(), &AppCore::profileChanged,
             this, &AssistantVM::refreshSystemPrompt);
@@ -360,6 +393,11 @@ void AssistantVM::confirmPlan()
     setConfirmPending(false); // 内部发 pendingPlanChanged，此时提案已清空
     m_confirmTimer->stop();
 
+    if (plan.contains(QStringLiteral("action"))) {
+        runAction(plan);
+        return;
+    }
+
     // 写库：只有确认后到这里才真正创建计划。needsClarify 不会走到这。
     QString error;
     const QVariantMap toCreate {
@@ -389,11 +427,13 @@ void AssistantVM::cancelPlan()
 {
     if (!m_confirmPending)
         return;
+    const bool isRecord = m_pendingPlan.contains(QStringLiteral("action"));
     m_pendingPlan.clear();
     setConfirmPending(false);
     m_confirmTimer->stop();
-    // 取消不改任何计划数据；只播报一句安慰话。
-    emit planCancelled(QStringLiteral("好的，那就不改了"));
+    // 取消不改任何数据；只播报一句安慰话。
+    emit planCancelled(isRecord ? QStringLiteral("好的，那就不记了")
+                                : QStringLiteral("好的，那就不改了"));
 }
 
 void AssistantVM::handleConfirmAnswer(const QString &answer)
@@ -527,6 +567,7 @@ void AssistantVM::ask(const QString &text)
         if (m_confirmPending)
             cancelPlan();
         setDraft({}); // 草稿直接作废，不出声，别盖住危机问句
+        m_doneChoices.clear();
         const CarePhrase::Phrase phrase = CarePhrase::forInput(
             question, AppCore::instance()->elderName(),
             !AppCore::instance()->caregiverPhone().isEmpty());
@@ -551,6 +592,10 @@ void AssistantVM::ask(const QString &text)
         return;
     }
 
+    // W2-2 / W2-3：本地能办的不等模型，也不依赖网络。
+    if (handleLocal(question))
+        return;
+
     if (m_busy) {
         emit commandRejected(QStringLiteral("ai_busy"), facadeErrorText(QStringLiteral("ai_busy")));
         return;
@@ -563,6 +608,234 @@ void AssistantVM::ask(const QString &text)
     ++m_sentRequestCount;
     emit sentRequestCountChanged();
     m_sender->sendMessage(m_question);
+}
+
+// ---------------------------------------------------------------- W2-2 本地意图
+//
+// 这里的问答不写进多轮记忆：记忆会随下一句闲聊发给大模型，
+// 而安排里有药名，没必要让第三方知道。
+
+bool AssistantVM::handleLocal(const QString &question)
+{
+    if (!m_doneChoices.isEmpty() && answerDoneChoice(question))
+        return true;
+
+    AppCore *core = AppCore::instance();
+    const LocalIntent::Result said = LocalIntent::parse(question);
+    switch (said.kind) {
+    case LocalIntent::Kind::None:
+        return false;
+    case LocalIntent::Kind::TodayQuery:
+        emit replyReady(question, todayText());
+        return true;
+    case LocalIntent::Kind::MarkDone:
+        return handleDone(said, question);
+    case LocalIntent::Kind::Water: {
+        const int room = core->waterGoal() - core->waterCups();
+        if (room <= 0) { // 与记录页一致：喝够了不再加
+            emit replyReady(question, QStringLiteral("今天的水已经喝够了，不用再记了。"));
+            return true;
+        }
+        const int cups = qMin(said.amount, room);
+        proposeAction({ { QStringLiteral("action"), QStringLiteral("water") },
+                        { QStringLiteral("amount"), cups } },
+                      cups < said.amount
+                          ? QStringLiteral("再记%1杯就够今天的量了，给您记%1杯水，对吗？").arg(cups)
+                          : QStringLiteral("给您记上%1杯水，对吗？").arg(cups));
+        return true;
+    }
+    case LocalIntent::Kind::SleepStart:
+        proposeAction({ { QStringLiteral("action"), QStringLiteral("sleep_start") } },
+                      QStringLiteral("给您记上现在开始睡觉，对吗？"));
+        return true;
+    case LocalIntent::Kind::SleepEnd:
+        proposeAction({ { QStringLiteral("action"), QStringLiteral("sleep_end") } },
+                      QStringLiteral("给您记上现在起床，对吗？"));
+        return true;
+    case LocalIntent::Kind::Activity:
+        proposeAction({ { QStringLiteral("action"), QStringLiteral("activity") },
+                        { QStringLiteral("amount"), said.amount },
+                        { QStringLiteral("activity"), said.activity } },
+                      QStringLiteral("给您记上%1%2分钟，对吗？").arg(said.activity).arg(said.amount));
+        return true;
+    }
+    return false;
+}
+
+// 播报最多 40 字（VoiceVM 会截断），所以只说件数和最近两件。
+QString AssistantVM::todayText() const
+{
+    AppCore *core = AppCore::instance();
+    QVariantList left;
+    int total = 0, done = 0;
+    bool paused = false;
+    for (const QVariant &entry : core->occurrencesToday()) {
+        const QVariantMap occ = entry.toMap();
+        ++total;
+        if (isConfirmed(occ))
+            ++done;
+        else if (occ.value(QStringLiteral("paused")).toBool())
+            paused = true;
+        else if (occ.value(QStringLiteral("canConfirm")).toBool())
+            left.append(occ); // 过时不能补做的不算：说了也做不了
+    }
+    if (!left.isEmpty()) {
+        QString text = QStringLiteral("今天还有%1件事：%2")
+                           .arg(left.size()).arg(occurrenceText(left.first().toMap()));
+        if (left.size() > 1)
+            text += QStringLiteral("，") + occurrenceText(left.at(1).toMap());
+        return text + (left.size() > 2 ? QStringLiteral("，后面的到时候我再提醒您。")
+                                       : QStringLiteral("。"));
+    }
+    if (paused)
+        return QStringLiteral("提醒现在暂停着，今天没有要做的事。");
+    if (total == 0)
+        return QStringLiteral("今天没有安排，您歇着就好。");
+    return done == total ? QStringLiteral("今天的事都做完了，真不错。")
+                         : QStringLiteral("今天没有要做的事了。");
+}
+
+bool AssistantVM::handleDone(const LocalIntent::Result &said, const QString &question)
+{
+    AppCore *core = AppCore::instance();
+    const bool bare = said.topic.isEmpty() && said.hourFrom == 0 && said.hourTo == 24;
+    QVariantList ready;
+    QVariantMap done, future, blocked;
+    for (const QVariant &entry : core->occurrencesToday()) {
+        const QVariantMap occ = entry.toMap();
+        // 只说"吃过了"：只认正在提醒的那条，否则多半说的是吃饭。
+        const bool hit = bare
+            ? occ.value(QStringLiteral("occurrenceId")).toLongLong() == core->activeOccurrenceId()
+            : LocalIntent::matches(said, occ);
+        if (!hit)
+            continue;
+        if (isConfirmed(occ))
+            done = occ;
+        else if (!occ.value(QStringLiteral("canConfirm")).toBool())
+            blocked = occ;
+        else if (occ.value(QStringLiteral("dueTs")).toLongLong() > core->nowMs() + kEarlyDoneMs)
+            future = future.isEmpty() ? occ : future;
+        else
+            ready.append(occ);
+    }
+
+    if (ready.size() == 1) {
+        proposeDone(ready.first().toMap());
+    } else if (ready.size() > 1) {
+        askWhichDone(ready);
+    } else if (!blocked.isEmpty()) {
+        emit replyReady(question, blocked.value(QStringLiteral("paused")).toBool()
+            ? QStringLiteral("提醒现在暂停着，这条先不记。")
+            : QStringLiteral("%1已经过了时间，不能再补记。").arg(occurrenceText(blocked)));
+    } else if (!done.isEmpty()) {
+        emit replyReady(question, QStringLiteral("%1已经记过了，不用再记。").arg(occurrenceText(done)));
+    } else if (!future.isEmpty()) {
+        emit replyReady(question, QStringLiteral("%1还没到时间，我先不记，到点提醒您。")
+                                      .arg(occurrenceText(future)));
+    } else if (said.topic.endsWith(QStringLiteral("药"))) {
+        emit replyReady(question, QStringLiteral("今天的提醒里没有这个药，我先不记。"));
+    } else {
+        return false; // "我吃过苹果了"是闲聊
+    }
+    return true;
+}
+
+bool AssistantVM::answerDoneChoice(const QString &answer)
+{
+    const QList<qint64> ids = m_doneChoices;
+    m_doneChoices.clear(); // 只管一句，没答上就按普通的话处理
+
+    QVariantList choices;
+    for (const QVariant &entry : AppCore::instance()->occurrencesToday()) {
+        const QVariantMap occ = entry.toMap();
+        if (ids.contains(occ.value(QStringLiteral("occurrenceId")).toLongLong())
+                && occ.value(QStringLiteral("canConfirm")).toBool())
+            choices.append(occ);
+    }
+    static const QRegularExpression ordinal(QStringLiteral("^(?:是|就)?第([一二三])[个条]?$"));
+    const QRegularExpressionMatch nth = ordinal.match(cleanVerdict(answer));
+    if (nth.hasMatch()) {
+        const int i = PlanIntent::numberValue(nth.captured(1)) - 1;
+        if (i < choices.size()) {
+            proposeDone(choices.at(i).toMap());
+            return true;
+        }
+    }
+
+    const LocalIntent::Result said = LocalIntent::parseTopic(answer);
+    QVariantList hits;
+    for (const QVariant &occ : std::as_const(choices)) {
+        if (LocalIntent::matches(said, occ.toMap()))
+            hits.append(occ);
+    }
+    if (hits.size() == 1) {
+        proposeDone(hits.first().toMap());
+        return true;
+    }
+    // 还是分不清（"都吃了"也算）：再问一遍，一次只记一条。
+    if (hits.size() > 1 || (said.kind == LocalIntent::Kind::MarkDone && said.topic.isEmpty()
+                            && !choices.isEmpty())) {
+        askWhichDone(hits.isEmpty() ? choices : hits);
+        return true;
+    }
+    return false;
+}
+
+void AssistantVM::askWhichDone(const QVariantList &choices)
+{
+    QStringList names;
+    for (const QVariant &entry : choices) {
+        const QVariantMap occ = entry.toMap();
+        m_doneChoices.append(occ.value(QStringLiteral("occurrenceId")).toLongLong());
+        names << occurrenceText(occ);
+    }
+    emit planClarify(QStringLiteral("您说的是哪一条？") + names.join(QStringLiteral("，还是")) + QStringLiteral("？"));
+}
+
+void AssistantVM::proposeDone(const QVariantMap &occurrence)
+{
+    proposeAction({ { QStringLiteral("action"), QStringLiteral("done") },
+                    { QStringLiteral("occurrenceId"), occurrence.value(QStringLiteral("occurrenceId")) } },
+                  QStringLiteral("%1，给您记成做完了，对吗？").arg(occurrenceText(occurrence)));
+}
+
+void AssistantVM::proposeAction(QVariantMap action, const QString &confirmText)
+{
+    action[QStringLiteral("confirmText")] = confirmText;
+    m_pendingPlan = action;
+    setConfirmPending(true);
+    m_confirmTimer->start();
+    emit planProposed(confirmText);
+}
+
+void AssistantVM::runAction(const QVariantMap &action)
+{
+    AppCore *core = AppCore::instance();
+    const QString kind = action.value(QStringLiteral("action")).toString();
+    const int amount = action.value(QStringLiteral("amount")).toInt();
+
+    if (kind == QStringLiteral("done")) {
+        QString error;
+        if (core->confirm(action.value(QStringLiteral("occurrenceId")).toLongLong(), &error))
+            emit planConfirmed(QStringLiteral("好的，记下了"));
+        else // 确认前在首页点掉了、过了零点等：如实说没记
+            emit planCancelled(QStringLiteral("没有再记：%1").arg(facadeErrorText(error)));
+    } else if (kind == QStringLiteral("water")) {
+        // 一杯一条，和记录页的"喝了一杯"相同，修正和少记一杯才对得上。
+        for (int i = 0; i < amount; ++i)
+            core->addRecord(QStringLiteral("water"), 1, QStringLiteral("杯"));
+        emit planConfirmed(QStringLiteral("记下了，今天喝了%1杯水").arg(core->waterCups()));
+    } else if (kind == QStringLiteral("sleep_start")) {
+        core->addRecord(kind, 0, QString());
+        emit planConfirmed(QStringLiteral("记下了，您好好睡"));
+    } else if (kind == QStringLiteral("sleep_end")) {
+        core->addRecord(kind, 0, QString());
+        emit planConfirmed(QStringLiteral("记下了，您起床了"));
+    } else if (kind == QStringLiteral("activity")) {
+        core->addRecord(kind, amount, QStringLiteral("分钟"));
+        emit planConfirmed(QStringLiteral("记下了，%1%2分钟")
+                               .arg(action.value(QStringLiteral("activity")).toString()).arg(amount));
+    }
 }
 
 void AssistantVM::handleCrisisAnswer(const QString &answer)

@@ -196,6 +196,8 @@ qt_add_executable(tst_assistant_vm
     tst_assistant_vm.cpp
     ${CMAKE_SOURCE_DIR}/src/vm/assistant_vm.cpp
     ${CMAKE_SOURCE_DIR}/src/vm/assistant_vm.h
+    ${CMAKE_SOURCE_DIR}/src/vm/local_intent.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/local_intent.h
     ${CMAKE_SOURCE_DIR}/src/vm/app_core.cpp
     ${CMAKE_SOURCE_DIR}/src/vm/app_core.h
     ${CMAKE_SOURCE_DIR}/src/vm/profile_vm.cpp

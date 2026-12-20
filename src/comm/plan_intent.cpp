@@ -20,6 +20,8 @@ int cnDigit(const QChar &ch)
     return i < 0 ? -1 : i;
 }
 
+} // namespace
+
 int numberValue(const QString &token)
 {
     if (token.isEmpty())
@@ -50,6 +52,8 @@ int numberValue(const QString &token)
     }
     return -1;
 }
+
+namespace {
 
 // 全角 → 半角。"1。5片"的全角句号曾被吃掉，存成 15 片（review 点名）。
 QChar foldChar(QChar ch)
@@ -629,14 +633,19 @@ QString whenTextOf(const DateHit &date, int hour, int minute)
         day = QStringList { QStringLiteral("今天"), QStringLiteral("明天"), QStringLiteral("后天"),
                             QStringLiteral("大后天") }.value(date.offsetDays);
     }
-    const QString period = hour < 5 ? QStringLiteral("凌晨") : hour < 12 ? QStringLiteral("早上")
-                         : hour < 13 ? QStringLiteral("中午") : hour < 18 ? QStringLiteral("下午")
-                         : QStringLiteral("晚上");
-    return day + period + QStringLiteral("%1点").arg(hour)
-        + (minute ? QStringLiteral("%1分").arg(minute) : QString());
+    return day + clockText(hour, minute);
 }
 
 } // namespace
+
+QString clockText(int hour, int minute)
+{
+    const QString period = hour < 5 ? QStringLiteral("凌晨") : hour < 12 ? QStringLiteral("早上")
+                         : hour < 13 ? QStringLiteral("中午") : hour < 18 ? QStringLiteral("下午")
+                         : QStringLiteral("晚上");
+    return period + QStringLiteral("%1点").arg(hour)
+        + (minute ? QStringLiteral("%1分").arg(minute) : QString());
+}
 
 bool looksLikeCreate(const QString &text)
 {
