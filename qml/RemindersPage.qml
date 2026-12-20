@@ -456,18 +456,6 @@ Item {
                                 }
                             }
 
-                            AppText {
-                                width: parent.width
-                                theme: page.theme
-                                role: "label"
-                                font.pixelSize: page.theme.px(19)
-                                color: missedCard.canMakeUp ? page.theme.inkSoft : page.theme.dangerInk
-                                text: missedCard.canMakeUp
-                                    ? "过了时间，还可以补做"
-                                    : "这条要求按时完成，过了时间不能补做"
-                                wrapMode: Text.WordWrap
-                            }
-
                             AppButton {
                                 visible: missedCard.canMakeUp
                                 width: parent.width

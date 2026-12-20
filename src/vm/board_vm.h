@@ -1,11 +1,18 @@
 #pragma once
 
 #include <QObject>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
+#ifdef YIBAN_WIFI_BOARD
+class WifiLink;
+using BoardTransport = WifiLink;
+#else
 class BleLink;
+using BoardTransport = BleLink;
+#endif
 class DeviceLink;
 class QJSEngine;
 class QQmlEngine;
@@ -26,6 +33,10 @@ class BoardVM : public QObject
     QML_ELEMENT
     QML_SINGLETON
 
+    Q_PROPERTY(bool wifiMode READ wifiMode CONSTANT)
+    Q_PROPERTY(bool panelReady READ panelReady NOTIFY linkChanged)
+    Q_PROPERTY(bool emulatorBuild READ emulatorBuild CONSTANT)
+    Q_PROPERTY(bool demoEnabled READ demoEnabled NOTIFY linkChanged)
     Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged)
     // 本次扫描到的外设板，每项 {id, name, rssi}；rssi 单位 dBm，0 表示没量到。
     // 只列广播里带串口透传服务的 BLE 设备，按信号强弱排。
@@ -57,6 +68,17 @@ public:
     static BoardVM *instance();
     static BoardVM *create(QQmlEngine *qmlEngine, QJSEngine *jsEngine);
 
+    bool wifiMode() const;
+    bool panelReady() const;
+    bool emulatorBuild() const {
+#if defined(Q_OS_ANDROID) && defined(Q_PROCESSOR_X86_64) && defined(YIBAN_WIFI_BOARD)
+        return true;
+#else
+        return false;
+#endif
+    }
+    bool demoEnabled() const;
+    Q_INVOKABLE void setDemo(bool enabled);
     bool scanning() const;
     QVariantList devices() const;
     QString linkState() const;
@@ -83,12 +105,6 @@ public:
     // 断开并解除绑定，不再自动重连。
     Q_INVOKABLE void forget();
 
-    // ---- 灯板提醒下发 / 上报（B2-5 / B2-6）----
-    // 提醒状态变化时推一条 home/reminder/<device>：occurrence id、标题、灯色、due_ts。
-    // 板子不在线时丢弃（不排队），重连后由 pushCurrentReminders() 只发当前状态。
-    Q_INVOKABLE void sendReminder(qint64 occurrenceId, const QString &title,
-                                  const QString &state, qint64 dueTs);
-    // 把今天所有还没完成的提醒当前状态推一遍（重连时调用，不补发历史）。
     void pushCurrentReminders();
 
 signals:
@@ -108,7 +124,12 @@ signals:
 private:
     explicit BoardVM(QObject *parent = nullptr);
 
-    BleLink *m_link = nullptr;
+    BoardTransport *m_link = nullptr;
+    qint64 m_activeId = 0;
+    QTimer m_transition;
+    QString handleAck(const QString &topic, const QJsonObject &payload);
+    void sendReminder(qint64 occurrenceId, const QString &title,
+                      const QString &state, qint64 dueTs);
     bool m_wasReady = false;
     QString m_readyName;
     QString m_lastMessage;

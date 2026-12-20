@@ -166,6 +166,61 @@ target_link_libraries(tst_voice PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME voice_intent COMMAND tst_voice)
 set_tests_properties(voice_intent PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# AG1（W1/W2/W3 review 2026-12-16）：文字建计划意图+槽位、关怀话术包、
+# 人设 prompt。全是纯逻辑，桌面 / Android 都能跑。
+qt_add_executable(tst_ag1_assistant
+    tst_ag1_assistant.cpp
+    ${CMAKE_SOURCE_DIR}/src/comm/plan_intent.cpp
+    ${CMAKE_SOURCE_DIR}/src/comm/plan_intent.h
+    ${CMAKE_SOURCE_DIR}/src/voice/care_phrase_pack.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/care_phrase_pack.h
+    ${CMAKE_SOURCE_DIR}/src/msgsender.cpp
+    ${CMAKE_SOURCE_DIR}/include/msgsender.h
+)
+target_include_directories(tst_ag1_assistant PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/src/comm
+    ${CMAKE_SOURCE_DIR}/src/voice
+    ${CMAKE_SOURCE_DIR}/include
+)
+target_link_libraries(tst_ag1_assistant PRIVATE Qt6::Core Qt6::Network Qt6::Test)
+target_compile_definitions(tst_ag1_assistant PRIVATE
+    AG1_CASES_PATH="${CMAKE_SOURCE_DIR}/tests/eval/ag1/cases.json")
+
+add_test(NAME ag1_assistant COMMAND tst_ag1_assistant)
+set_tests_properties(ag1_assistant PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# W2-1 危机接线回归（2026-12-19 review）：AssistantVM 此前不在任何测试目标里。
+# 验证危机句请求次数为 0、crisisDetected 只发一次、忙时也先判危机。
+qt_add_executable(tst_assistant_vm
+    tst_assistant_vm.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/assistant_vm.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/assistant_vm.h
+    ${CMAKE_SOURCE_DIR}/src/vm/local_intent.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/local_intent.h
+    ${CMAKE_SOURCE_DIR}/src/vm/app_core.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/app_core.h
+    ${CMAKE_SOURCE_DIR}/src/vm/profile_vm.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/profile_vm.h
+    ${CMAKE_SOURCE_DIR}/src/msgsender.cpp
+    ${CMAKE_SOURCE_DIR}/include/msgsender.h
+    ${CMAKE_SOURCE_DIR}/src/comm/plan_intent.cpp
+    ${CMAKE_SOURCE_DIR}/src/comm/plan_intent.h
+    ${CMAKE_SOURCE_DIR}/src/voice/care_phrase_pack.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/care_phrase_pack.h
+)
+target_include_directories(tst_assistant_vm PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/vm
+    ${CMAKE_SOURCE_DIR}/src/comm
+    ${CMAKE_SOURCE_DIR}/src/voice
+    ${CMAKE_SOURCE_DIR}/include
+)
+target_link_libraries(tst_assistant_vm PRIVATE Qt6::Core Qt6::Qml Qt6::Network Qt6::Test Qt6::Sql)
+add_test(NAME assistant_vm COMMAND tst_assistant_vm)
+# W1-5 确认流程会写库做断言，隔离到构建目录，绝不碰用户 %APPDATA% 的真实数据。
+set_tests_properties(assistant_vm PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;YIBAN_APP_DB=${CMAKE_CURRENT_BINARY_DIR}/tst_assistant_vm.sqlite")
+
 # AG2 · S4：唤醒词/呼救词的纯逻辑（不依赖 sherpa / Android）。
 # 锁的是"哪句话该进 SOS"：KWS 的显示词要精确匹配，整句里出现才算。
 qt_add_executable(tst_kws
@@ -178,6 +233,38 @@ target_link_libraries(tst_kws PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME kws_logic COMMAND tst_kws)
 set_tests_properties(kws_logic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+qt_add_executable(tst_board_ble tst_board_ble.cpp ../src/comm/ble_link.h
+    ../src/comm/device_link.cpp ../src/vm/app_core.cpp ../src/vm/board_vm.cpp)
+target_include_directories(tst_board_ble PRIVATE ../src/vm ../src/comm ../src/platform)
+target_compile_definitions(tst_board_ble PRIVATE YIBAN_NO_BLUETOOTH)
+target_link_libraries(tst_board_ble PRIVATE Qt6::Core Qt6::Qml Qt6::Sql Qt6::Test)
+add_test(NAME board_ble COMMAND tst_board_ble)
+set_tests_properties(board_ble PROPERTIES ENVIRONMENT
+    "YIBAN_APP_DB=${CMAKE_CURRENT_BINARY_DIR}/tst_board_ble.sqlite")
+
+if(YIBAN_WIFI_BOARD AND NOT TARGET Qt6::HttpServer)
+    find_package(Qt6 QUIET COMPONENTS HttpServer)
+endif()
+if(YIBAN_WIFI_BOARD AND TARGET Qt6::HttpServer)
+    qt_add_executable(tst_wifi tst_wifi.cpp
+        ../src/comm/device_link.cpp ../src/comm/wifi_link.cpp)
+    target_include_directories(tst_wifi PRIVATE ../src/comm)
+    target_compile_definitions(tst_wifi PRIVATE YIBAN_WIFI_TEST)
+    target_link_libraries(tst_wifi PRIVATE Qt6::Core Qt6::Network Qt6::HttpServer Qt6::Test)
+    add_test(NAME wifi_board COMMAND tst_wifi)
+
+    qt_add_executable(tst_board_flow tst_board_flow.cpp
+        ../src/vm/app_core.cpp ../src/vm/reminder_vm.cpp ../src/vm/board_vm.cpp
+        ../src/comm/device_link.cpp ../src/comm/wifi_link.cpp)
+    target_include_directories(tst_board_flow PRIVATE ../src/vm ../src/comm ../src/platform)
+    target_compile_definitions(tst_board_flow PRIVATE YIBAN_WIFI_TEST YIBAN_WIFI_BOARD YIBAN_NO_BLUETOOTH)
+    target_link_libraries(tst_board_flow PRIVATE Qt6::Core Qt6::Qml Qt6::Sql
+        Qt6::Network Qt6::HttpServer Qt6::Test)
+    add_test(NAME board_flow COMMAND tst_board_flow)
+    set_tests_properties(board_flow PROPERTIES ENVIRONMENT
+        "YIBAN_APP_DB=${CMAKE_CURRENT_BINARY_DIR}/tst_board_flow.sqlite")
+endif()
 
 # AG2 · B-11：VoiceVM 的状态机单测（假引擎，不依赖 sherpa / Android / 麦克风）。
 # 锁的是：唤醒应答播完才听一句、关开关/暂停期间不偷听、暂停按来源计数、
@@ -194,6 +281,7 @@ qt_add_executable(tst_voice_vm
     ${CMAKE_SOURCE_DIR}/src/platform/platform.h
 )
 target_include_directories(tst_voice_vm PRIVATE
+    ${CMAKE_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/src/vm
     ${CMAKE_SOURCE_DIR}/src/voice
     ${CMAKE_SOURCE_DIR}/src/platform

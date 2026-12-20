@@ -13,6 +13,21 @@ ReminderVM::ReminderVM(QObject *parent)
     connect(core, &AppCore::occurrencesChanged, this, &ReminderVM::currentChanged);
     connect(core, &AppCore::currentChanged, this, &ReminderVM::currentChanged);
     connect(core, &AppCore::nowChanged, this, &ReminderVM::nowChanged);
+    m_switchGuard.setSingleShot(true);
+    m_switchGuard.setInterval(2000);
+    m_switchGuard.setTimerType(Qt::PreciseTimer);
+    connect(&m_switchGuard, &QTimer::timeout, this, &ReminderVM::actionsLockedChanged);
+    connect(core, &AppCore::activeOccurrenceChanged, this,
+            [this, previous = core->activeOccurrenceId()](qint64 id) mutable {
+        if (id > 0 && previous > 0 && id != previous)
+            guardReminderActions();
+        else if (id <= 0 && actionsLocked()) {
+            m_switchGuard.stop();
+            emit actionsLockedChanged();
+        }
+        previous = id;
+        emit activeOccurrenceChanged(id);
+    });
     connect(core, &AppCore::reminderDue, this, &ReminderVM::reminderDue);
     connect(core, &AppCore::toast, this, &ReminderVM::toast);
     connect(core, &AppCore::escalationChanged, this, &ReminderVM::escalationChanged);
@@ -21,9 +36,36 @@ ReminderVM::ReminderVM(QObject *parent)
     connect(core, &AppCore::pausedChanged, this, &ReminderVM::pausedChanged);
 }
 
+void ReminderVM::guardReminderActions()
+{
+    if (activeOccurrenceId() <= 0)
+        return;
+    const bool wasLocked = actionsLocked();
+    m_switchGuard.start();
+    if (!wasLocked)
+        emit actionsLockedChanged();
+}
+
+void ReminderVM::confirmActive(qint64 id)
+{
+    if (!actionsLocked() && id > 0 && id == activeOccurrenceId())
+        confirm(id);
+}
+
+void ReminderVM::snoozeActive(qint64 id)
+{
+    if (!actionsLocked() && id > 0 && id == activeOccurrenceId())
+        snooze(id);
+}
+
 QVariantList ReminderVM::today() const
 {
     return AppCore::instance()->occurrencesToday();
+}
+
+qint64 ReminderVM::activeOccurrenceId() const
+{
+    return AppCore::instance()->activeOccurrenceId();
 }
 
 QVariantMap ReminderVM::current() const

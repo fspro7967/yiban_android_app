@@ -403,7 +403,7 @@ Item {
                     theme: page.theme
                     role: "label"
                     color: page.theme.inkSoft
-                    text: "漏做只提示“已错过，请咨询医生或家人”，不会自动建议补服。"
+                    text: ""
                     wrapMode: Text.WordWrap
                 }
 

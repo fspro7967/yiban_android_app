@@ -218,7 +218,7 @@ Item {
                             theme: page.theme
                             role: "body"
                             color: page.theme.amberInk
-                            text: "还剩 " + page.secondsLeft + " 秒，超时会自动返回主界面"
+                            text: page.secondsLeft + " 秒后自动返回主界面"
                             wrapMode: Text.WordWrap
                         }
 

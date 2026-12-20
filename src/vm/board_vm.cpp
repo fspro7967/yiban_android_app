@@ -2,6 +2,9 @@
 
 #include "app_core.h"
 #include "ble_link.h"
+#ifdef YIBAN_WIFI_BOARD
+#include "wifi_link.h"
+#endif
 #include "facade_errors.h"
 #include "platform.h"
 
@@ -18,6 +21,8 @@ namespace {
 // 等 B1 的接口进来后改成调 B1 的纯函数，两边语义才不会分叉）。
 QString lightColorFor(const QString &state)
 {
+    if (state == QLatin1String("cleared"))
+        return QStringLiteral("off");
     if (state == QLatin1String("confirmed"))
         return QStringLiteral("green");
     if (state == QLatin1String("escalated") || state == QLatin1String("missed"))
@@ -45,28 +50,49 @@ BoardVM *BoardVM::create(QQmlEngine *, QJSEngine *)
 
 BoardVM::BoardVM(QObject *parent)
     : QObject(parent)
-    , m_link(new BleLink(this))
+    , m_link(new BoardTransport(this))
 {
+#ifndef YIBAN_WIFI_BOARD
     connect(m_link, &BleLink::scanningChanged, this, &BoardVM::scanningChanged);
     connect(m_link, &BleLink::devicesChanged, this, &BoardVM::devicesChanged);
-    connect(m_link, &BleLink::detailChanged, this, &BoardVM::detailChanged);
-    connect(m_link, &BleLink::countersChanged, this, &BoardVM::countersChanged);
     connect(m_link, &BleLink::notice, this, &BoardVM::toast);
     connect(m_link, &BleLink::rejected, this, [this](const QString &code) {
         emit commandRejected(code, facadeErrorText(code));
     });
 
-    connect(m_link, &BleLink::stateChanged, this, [this]() {
+#endif
+    m_transition.setSingleShot(true);
+    m_transition.setTimerType(Qt::PreciseTimer);
+    connect(&m_transition, &QTimer::timeout, this, &BoardVM::pushCurrentReminders);
+#ifdef YIBAN_WIFI_BOARD
+    connect(m_link, &WifiLink::radarExpired, this, [this] {
+        m_presence.clear();
+        emit presenceChanged();
+    });
+    m_link->handleAck = [this](const QJsonObject &p) {
+        return handleAck(QStringLiteral("home/ack/S3"), p);
+    };
+#endif
+    connect(m_link, &BoardTransport::detailChanged, this, &BoardVM::detailChanged);
+    connect(m_link, &BoardTransport::countersChanged, this, &BoardVM::countersChanged);
+    connect(m_link, &BoardTransport::stateChanged, this, [this]() {
         // 连上 / 断开各记一条操作日志；中间状态（正在连接、自动重连的每次尝试）不记。
         const bool nowReady = m_link->isUp();
         if (nowReady != m_wasReady) {
             if (nowReady) {
                 m_readyName = m_link->deviceName();
-                Platform::startConnectionService(); // B2-2：灭屏保活
+#ifndef YIBAN_WIFI_BOARD
+                Platform::startConnectionService();
+#endif
                 // 重连后只推当前状态，不补发历史提醒（B2-5 验收）。
                 pushCurrentReminders();
             } else {
-                Platform::stopConnectionService();  // 断开后撤掉常驻通知
+                m_activeId = 0;
+                m_presence.clear();
+                emit presenceChanged();
+#ifndef YIBAN_WIFI_BOARD
+                Platform::stopConnectionService();
+#endif
             }
             AppCore::instance()->logOperation(
                 QStringLiteral("管理"),
@@ -87,26 +113,12 @@ BoardVM::BoardVM(QObject *parent)
             emit presenceChanged();
             return;
         }
-        // B2-6：板子按键上报。B1-5 的 confirmFromBoard/alarmFromBoard 还没登记，
-        // 这里直接走 AppCore 已有的幂等入口；重复 ack 由 B1 的 already_confirmed 挡掉。
+#ifndef YIBAN_WIFI_BOARD
         if (topic.startsWith(QLatin1String(BoardLinkProtocol::kAckTopicPrefix))) {
-            const qint64 occId =
-                static_cast<qint64>(payload.value(QLatin1String("occurrence_id")).toDouble());
-            const QString action = payload.value(QLatin1String("action")).toString();
-            if (occId <= 0)
-                return;
-            AppCore *core = AppCore::instance();
-            if (action == QLatin1String("snooze")) {
-                core->snooze(occId);
-            } else if (action == QLatin1String("confirm") || action.isEmpty()) {
-                // 缺省当确认（固件早期版本只发 occurrence_id）
-                core->confirm(occId);
-            }
-            AppCore::instance()->logOperation(
-                QStringLiteral("提醒"),
-                QStringLiteral("板子按键：%1（%2）").arg(occId).arg(action));
+            handleAck(topic, payload);
             return;
         }
+#endif
         if (topic == QLatin1String(BoardLinkProtocol::kAlarmTopic)) {
             // 按板子呼救键：发信号让 DeviceVM 走和手动 SOS 完全一样的路径。
             emit boardSosRequested();
@@ -122,15 +134,51 @@ BoardVM::BoardVM(QObject *parent)
         emit messageReceived();
     });
 
+    // 同一轮事件中也要立即使旧按键目标失效，不能等到下一轮刷新。
+    connect(AppCore::instance(), &AppCore::activeOccurrenceChanged,
+            this, &BoardVM::pushCurrentReminders);
     // 提醒状态变化（弹出/确认/稍后/升级/错过）时推灯板：只发还亮着的当前状态。
     // QueuedConnection：不要在 AppCore 的信号栈帧里同步写 BLE。
     connect(AppCore::instance(), &AppCore::occurrencesChanged, this,
+            [this] { QTimer::singleShot(0, this, &BoardVM::pushCurrentReminders); });
+
+    connect(AppCore::instance(), &AppCore::escalationChanged, this,
             [this] { QTimer::singleShot(0, this, &BoardVM::pushCurrentReminders); });
 
     // 之前绑过板就悄悄连回去；没绑过什么也不做。
     m_link->resume();
 }
 
+bool BoardVM::wifiMode() const
+{
+#ifdef YIBAN_WIFI_BOARD
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool BoardVM::panelReady() const {
+#ifdef YIBAN_WIFI_BOARD
+    return m_link->panelUp();
+#else
+    return false;
+#endif
+}
+bool BoardVM::demoEnabled() const {
+#ifdef YIBAN_WIFI_BOARD
+    return m_link->demoEnabled();
+#else
+    return false;
+#endif
+}
+void BoardVM::setDemo(bool enabled) {
+#ifdef YIBAN_WIFI_BOARD
+    m_link->setDemo(enabled);
+#else
+    Q_UNUSED(enabled);
+#endif
+}
 bool BoardVM::scanning() const { return m_link->scanning(); }
 QVariantList BoardVM::devices() const { return m_link->devices(); }
 QString BoardVM::linkState() const { return m_link->state(); }
@@ -153,6 +201,9 @@ QString BoardVM::statusText() const
 {
     const QString state = m_link->state();
     const QString name = m_link->deviceName();
+    if (wifiMode())
+        return !bound() ? (detail().isEmpty() ? QStringLiteral("监听已关闭") : QStringLiteral("监听失败")) :
+            QStringLiteral("S3 %1 · C3 %2").arg(ready() ? "在线" : "离线", panelReady() ? "在线" : "离线");
     if (state == QStringLiteral("connecting"))
         return QStringLiteral("正在连接 %1…").arg(name);
     if (state == QStringLiteral("discovering"))
@@ -173,7 +224,7 @@ void BoardVM::connectDevice(const QString &id) { m_link->connectDevice(id); }
 void BoardVM::sendReminder(qint64 occurrenceId, const QString &title,
                            const QString &state, qint64 dueTs)
 {
-    if (!m_link->isUp() || occurrenceId <= 0)
+    if (!m_link->isUp())
         return; // 不在线不排队；重连后由 pushCurrentReminders 只发当前状态
     const QString device = m_link->deviceName().trimmed().isEmpty()
         ? QStringLiteral("board") : m_link->deviceName();
@@ -187,28 +238,77 @@ void BoardVM::sendReminder(qint64 occurrenceId, const QString &title,
     m_link->send(QString::fromLatin1(BoardLinkProtocol::kReminderTopicPrefix) + device, payload);
 }
 
+QString BoardVM::handleAck(const QString &topic, const QJsonObject &payload)
+{
+    auto *core = AppCore::instance();
+    const qint64 id = payload.value("occurrence_id").toInteger();
+    const auto action = payload.value("action").toString();
+    const bool legacyConfirm = !payload.contains("action") || (payload.value("action").isString() && action.isEmpty());
+    QString error;
+    if (!ready() || id <= 0 || id != m_activeId || id != core->activeOccurrenceId()
+        || topic != QLatin1String(BoardLinkProtocol::kAckTopicPrefix) + m_readyName) {
+        error = "stale_reminder";
+    } else if (action == "snooze") {
+        core->snooze(id, &error);
+    } else if (action == "confirm" || legacyConfirm) {
+        core->confirm(id, &error);
+    } else {
+        error = "invalid_action";
+    }
+    if (!error.isEmpty()) {
+        core->logOperation("提醒", QStringLiteral("拒绝板子按键：%1（%2）").arg(id).arg(error));
+        if (error == "snooze_limit") emit commandRejected(error, facadeErrorText(error));
+    }
+    return error;
+}
+
 void BoardVM::pushCurrentReminders()
 {
-    if (!m_link->isUp())
+    if (!ready() || m_transition.isActive()) return;
+    auto *core = AppCore::instance();
+    const auto id = core->activeOccurrenceId();
+    if (m_activeId && m_activeId != id) {
+        QString feedback = "cleared";
+        for (const auto &entry : core->occurrencesToday()) {
+            const auto row = entry.toMap();
+            if (row.value("occurrenceId").toLongLong() != m_activeId || row.value("paused").toBool())
+                continue;
+            const auto state = row.value("state").toString();
+            if (state == "confirmed" || state == "missed" || state == "snoozed")
+                feedback = state;
+            break;
+        }
+        m_activeId = 0;
+        m_transition.start(3000);
+        sendReminder(0, {}, feedback, 0);
         return;
-    const QVariantList today = AppCore::instance()->occurrencesToday();
-    for (const QVariant &entry : today) {
-        const QVariantMap occ = entry.toMap();
-        const QString state = occ.value(QStringLiteral("state")).toString();
-        if (state == QLatin1String("confirmed") || state == QLatin1String("missed"))
-            continue; // 已终态的不推，重连只发还亮着的当前状态
-        sendReminder(occ.value(QStringLiteral("occurrenceId")).toLongLong(),
-                     occ.value(QStringLiteral("title")).toString(), state,
-                     occ.value(QStringLiteral("dueTs")).toLongLong());
     }
+    if (!id) {
+        for (const auto &entry : core->occurrencesToday()) {
+            const auto row = entry.toMap();
+            if (!row.value("paused").toBool() && row.value("state").toString() == "snoozed") {
+                sendReminder(0, {}, "snoozed", 0);
+                return;
+            }
+        }
+        sendReminder(0, {}, "cleared", 0);
+        return;
+    }
+    const auto item = core->currentOccurrence();
+    if (item.value("occurrenceId").toLongLong() != id) return;
+    auto state = item.value("state").toString();
+    if (item.value("escalationLevel").toInt() >= 2) state = "escalated";
+    m_activeId = id;
+    sendReminder(id, item.value("title").toString(), state, item.value("dueTs").toLongLong());
 }
 
 void BoardVM::forget()
 {
+    m_transition.stop();
     const QString name = m_link->deviceName();
     const bool wasBound = m_link->bound();
     m_link->forget();
-    if (wasBound) {
+    if (wasBound && !wifiMode()) {
         AppCore::instance()->logOperation(QStringLiteral("管理"),
                                           QStringLiteral("解除外设板绑定：%1").arg(name));
     }

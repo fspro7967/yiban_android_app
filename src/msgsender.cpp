@@ -25,7 +25,28 @@ static const QString kDefaultOllamaModel = "";
 // 两条接入方式共用的 system prompt。回复之所以是中文，就是由它决定的
 // （转写固定是英文，见 whisper_manager.cpp 里对 params.language 的说明，
 // 以及 docs/adr/0002-english-in-chinese-out.md）。
-static const QString kSystemPrompt = "你是智能眼镜上的语音助手，回答请简洁、口语化。";
+//
+// W1 review：原文案"你是智能眼镜上的语音助手"是旧项目残留，既没有人设也没有
+// 老人档案，还容易让模型以为自己能直接改状态。这里改成颐伴的人设 + 档案槽位
+// + 受控动作约束（R6-6：对话与执行分层，写操作必须二次确认）。
+static QString makeSystemPrompt(const QString &profile = QString())
+{
+    return QStringLiteral(
+        "你是「颐伴」，放在家里的老人陪伴助手，不是普通语音助手，也不是展厅里的演示设备。\n"
+        "始终用简体中文，口语化、温柔、一次不超过两句；一次只问一件事。\n"
+        "【老人档案】%1\n"
+        "【规则】\n"
+        "1. 你是陪伴者，不是执行者：只能提出建议和「动作提案」，绝不能直接修改提醒、计划、记录，"
+        "也不能代替老人联系家人。\n"
+        "2. 老人说要建提醒、改时间、记用药等有副作用的事，先复述成一句提案并等待二次确认；"
+        "端上会用规则引擎校验，由老人点确认后才真正执行。\n"
+        "3. 老人说「救命 / 摔倒了 / 胸口疼 / 不想活」这类紧急话时，先温柔地说「您先别动，"
+        "要不要我帮您叫家人？」，然后停下来等老人回答；叫不叫家人由老人决定，"
+        "你只负责问这一句，不要说已经通知了谁，也不要追问细节。\n"
+        "4. 不做医疗诊断；涉及身体不适只建议让家人陪着去医院看看。\n"
+        "5. 记住最近几轮对话，称呼长辈时用档案里的名字（没有就称「您」）。"
+    ).arg(profile.isEmpty() ? QStringLiteral("暂无档案，称呼对方为「您」。") : profile);
+}
 
 namespace {
 
@@ -106,6 +127,7 @@ QString describeFailure(QNetworkReply *reply)
 MsgSender::MsgSender(QObject *parent)
     : QObject(parent)
     , m_networkManager(new QNetworkAccessManager(this))
+    , m_systemPrompt(makeSystemPrompt())
 {
     // 从持久化配置加载（首次启动时使用默认值）
     QSettings s;
@@ -118,6 +140,16 @@ MsgSender::MsgSender(QObject *parent)
 }
 
 MsgSender::~MsgSender() = default;
+
+void MsgSender::setSystemPrompt(const QString &prompt)
+{
+    m_systemPrompt = prompt.trimmed().isEmpty() ? makeSystemPrompt() : prompt;
+}
+
+void MsgSender::setProfileContext(const QString &profile)
+{
+    m_systemPrompt = makeSystemPrompt(profile);
+}
 
 void MsgSender::setProvider(Provider provider)
 {
@@ -183,7 +215,7 @@ void MsgSender::sendToApi(const QString &message)
 
     QJsonObject systemMsg;
     systemMsg["role"] = "system";
-    systemMsg["content"] = kSystemPrompt;
+    systemMsg["content"] = m_systemPrompt;
 
     QJsonObject userMsg;
     userMsg["role"] = "user";
@@ -257,7 +289,7 @@ void MsgSender::sendToOllama(const QString &message)
 
     QJsonObject systemMsg;
     systemMsg["role"] = "system";
-    systemMsg["content"] = kSystemPrompt;
+    systemMsg["content"] = m_systemPrompt;
 
     QJsonObject userMsg;
     userMsg["role"] = "user";

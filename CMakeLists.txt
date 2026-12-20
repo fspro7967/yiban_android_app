@@ -134,6 +134,8 @@ set(VM_SOURCES
         src/vm/board_vm.cpp
         src/vm/assistant_vm.h
         src/vm/assistant_vm.cpp
+        src/vm/local_intent.h
+        src/vm/local_intent.cpp
         src/vm/voice_vm.h
         src/vm/voice_vm.cpp
         src/voice/voice_engine.h
@@ -154,6 +156,10 @@ set(VM_SOURCES
         src/comm/device_link.cpp
         src/comm/voice_intent.h
         src/comm/voice_intent.cpp
+        src/comm/plan_intent.h
+        src/comm/plan_intent.cpp
+        src/voice/care_phrase_pack.h
+        src/voice/care_phrase_pack.cpp
         src/comm/ble_link.h
         src/comm/ble_link.cpp
 )
@@ -275,12 +281,25 @@ target_include_directories(yiban_android_app PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/vm
     ${CMAKE_CURRENT_SOURCE_DIR}/src/comm
     ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/voice
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
 if(NOT YIBAN_SKIP_BLE)
     set(YIBAN_BLUETOOTH_LIB Qt${QT_VERSION_MAJOR}::Bluetooth)
+endif()
+
+# Local demo builds pair the phone with the S3 on the phone hotspot.
+option(YIBAN_WIFI_BOARD "Use phone hotspot HTTP instead of BLE for the board" ON)
+if(YIBAN_WIFI_BOARD AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/comm/wifi_pair.h")
+    find_package(Qt6 REQUIRED COMPONENTS HttpServer)
+    target_sources(yiban_android_app PRIVATE src/comm/wifi_link.cpp src/comm/wifi_link.h)
+    target_link_libraries(yiban_android_app PRIVATE Qt6::HttpServer)
+    target_compile_definitions(yiban_android_app PRIVATE YIBAN_WIFI_BOARD)
+    message(STATUS "Board transport: Wi-Fi HTTP")
+else()
+    message(STATUS "Board transport: BLE (Wi-Fi disabled or wifi_pair.h absent)")
 endif()
 
 target_link_libraries(yiban_android_app PRIVATE
@@ -448,4 +467,5 @@ endif()
 include(CTest)
 if (BUILD_TESTING AND NOT ANDROID)
     add_subdirectory(tests)
+    include(tests/overlay.cmake)
 endif()

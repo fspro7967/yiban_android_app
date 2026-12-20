@@ -72,3 +72,9 @@ __pycache__/
 # 只忽略解压目录；zip 产物直接提交进仓库
 /release/yiban-desktop/
 caremate_hardware
+
+# 插件日志缓存
+.dsh-mattskillsdeck-cache/
+
+# Local Wi-Fi demo pairing key
+wifi_pair.h

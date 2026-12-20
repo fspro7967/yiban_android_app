@@ -29,6 +29,7 @@ public:
 
     // ---- 读取（VM 用，不直接暴露给 QML）----
     QVariantList occurrencesToday() const;      // 已按 dueTs 排序、含派生字段
+    qint64 activeOccurrenceId() const { return m_activeOccurrenceId; }
     QVariantMap currentOccurrence() const;      // 首页"下一条"，空 map 表示全部完成
     QVariantMap nextUpcomingOccurrence() const; // 今天结束后，下一条未来提醒（跨天）
     QVariantList upcomingOccurrences() const;   // 下一个有提醒的日期的完整清单
@@ -195,6 +196,7 @@ public:
     void tickForTests();
 
 signals:
+    void activeOccurrenceChanged(qint64 id);
     void occurrencesChanged();
     void currentChanged();
     void plansChanged();
@@ -242,6 +244,8 @@ private:
         QHash<qint64, QVariantList> skippedOccurrences; // planId → 跳过前今天的 occurrence
     };
 
+    qint64 m_activeOccurrenceId = 0;
+    void publishOccurrences();
     void seedDemo();
     DataSnapshot snapshot() const;
     void applySnapshot(const DataSnapshot &data);
@@ -252,6 +256,7 @@ private:
     void archiveDay(const QDate &day, const QVariantList &occurrences);
     static QVariantMap tally(const QVariantList &occurrences, bool dayClosed);
     QVariantList occurrencesForDay(const QDate &day) const;
+    bool markEscalated(qint64 occurrenceId, QString *error = nullptr);
     void fireDue(qint64 occurrenceId);
     void appendEvent(qint64 occurrenceId, const QString &action, const QString &reason);
 

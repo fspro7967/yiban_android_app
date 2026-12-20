@@ -232,8 +232,8 @@ Item {
                     height: sheet.theme.button
                     visible: sheet.mode === "menu" && sheet.periodic
                     theme: sheet.theme
-                    text: "只删除今天这一次"
-                    subtitle: "以后照常提醒"
+                    text: "跳过今天提醒"
+                    subtitle: ""
                     kind: "secondary"
                     onClicked: sheet.skipToday()
                 }
@@ -245,7 +245,7 @@ Item {
                     visible: sheet.mode === "menu"
                     theme: sheet.theme
                     text: sheet.periodic ? "删除全部" : "删除这条提醒"
-                    subtitle: sheet.periodic ? "以后都不再提醒" : ""
+                    subtitle: sheet.periodic ? "" : ""
                     kind: "danger"
                     onClicked: {
                         if (sheet.periodic)

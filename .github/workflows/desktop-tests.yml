@@ -1,0 +1,78 @@
+name: Desktop Build & Tests
+
+# 在 GitHub 云端复现桌面单测：只依赖 host Qt，不需要 Android SDK/NDK。
+# 触发：push / PR 到任意分支，以及手动触发。
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# 开 PR 时同一次 push 会同时触发 push 和 pull_request 两次运行。
+# 同一 ref 上只保留最新一次，旧的自动取消，省一半 CI 时间。
+concurrency:
+  group: desktop-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# 最小权限：只读代码，不需要写 actions / contents。
+permissions:
+  contents: read
+
+jobs:
+  desktop-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.11.1 (desktop, with TextToSpeech)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.11.1'
+          host: 'linux'
+          target: 'desktop'
+          arch: 'linux_gcc_64'
+          # qthttpserver / qtwebsockets：缺了 wifi_board、board_flow 会被静默跳过
+          modules: 'qtspeech qtmultimedia qthttpserver qtwebsockets'
+          cache: true
+
+      - name: Install system deps (speech-dispatcher, OpenGL, xkbcommon)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libspeechd-dev speech-dispatcher \
+            libgl1-mesa-dev libxkbcommon-x11-dev \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xinerama0 libxcb-xkb-dev
+
+      - name: Configure (desktop, tests on, BLE skipped)
+        id: configure
+        run: |
+          set -o pipefail
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DYIBAN_SKIP_BLE=ON 2>&1 | tee cmake-configure.log
+
+      # 只在配置步骤自己失败时标注，且只标致命的 CMake Error 行。
+      # 上一版用 if: failure() + "not found" 宽匹配，会把可选依赖的
+      # "Could NOT find Qt6Bluetooth" 之类也刷成 error 标注，淹没真正原因。
+      - name: Surface configure errors as annotations
+        if: failure() && steps.configure.outcome == 'failure'
+        run: |
+          grep -E "CMake Error" cmake-configure.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done
+
+      - name: Build
+        run: cmake --build build -j2
+
+      # 确保外设板和全屏点击测试已注册。
+      - name: Check board and overlay tests are registered
+        if: hashFiles('tests/tst_wifi.cpp') != ''
+        run: |
+          ctest --test-dir build -N | tee ctest-list.log
+          grep -q wifi_board ctest-list.log
+          grep -q board_flow ctest-list.log
+          grep -q board_ble ctest-list.log
+          grep -q overlay_clicks ctest-list.log
+
+      - name: Run all tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure

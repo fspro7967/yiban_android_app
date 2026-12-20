@@ -577,16 +577,6 @@ Item {
                             checked: page.allowLate
                             onToggled: function (value) { page.allowLate = value }
                         }
-
-                        AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "label"
-                            font.pixelSize: page.theme.px(19)
-                            color: page.theme.inkSoft
-                            text: "吃药这类要准时的提醒建议关掉，避免过了时间再补吃。"
-                            wrapMode: Text.WordWrap
-                        }
                     }
                 }
 
