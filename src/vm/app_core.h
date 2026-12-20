@@ -256,6 +256,7 @@ private:
     void archiveDay(const QDate &day, const QVariantList &occurrences);
     static QVariantMap tally(const QVariantList &occurrences, bool dayClosed);
     QVariantList occurrencesForDay(const QDate &day) const;
+    bool markEscalated(qint64 occurrenceId, QString *error = nullptr);
     void fireDue(qint64 occurrenceId);
     void appendEvent(qint64 occurrenceId, const QString &action, const QString &reason);
 

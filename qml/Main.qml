@@ -236,9 +236,12 @@ ApplicationWindow {
     }
 
     // 紧急呼救 5 秒确认
+    Connections {
+        target: callScreen
+        function onActiveChanged() { window.syncReminder() }
+    }
     CallScreen {
         id: callScreen
-        onActiveChanged: window.syncReminder()
         objectName: "callScreen"
         anchors.fill: parent
         theme: window.theme

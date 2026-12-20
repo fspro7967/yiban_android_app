@@ -13,13 +13,39 @@ ReminderVM::ReminderVM(QObject *parent)
     connect(core, &AppCore::occurrencesChanged, this, &ReminderVM::currentChanged);
     connect(core, &AppCore::currentChanged, this, &ReminderVM::currentChanged);
     connect(core, &AppCore::nowChanged, this, &ReminderVM::nowChanged);
-    connect(core, &AppCore::activeOccurrenceChanged, this, &ReminderVM::activeOccurrenceChanged);
+    m_switchGuard.setSingleShot(true);
+    m_switchGuard.setTimerType(Qt::PreciseTimer);
+    connect(&m_switchGuard, &QTimer::timeout, this, &ReminderVM::actionsLockedChanged);
+    connect(core, &AppCore::activeOccurrenceChanged, this,
+            [this, previous = core->activeOccurrenceId()](qint64 id) mutable {
+        const bool locked = actionsLocked();
+        if (id > 0 && previous > 0 && id != previous)
+            m_switchGuard.start(2000);
+        else if (id <= 0)
+            m_switchGuard.stop();
+        previous = id;
+        if (locked != actionsLocked())
+            emit actionsLockedChanged();
+        emit activeOccurrenceChanged(id);
+    });
     connect(core, &AppCore::reminderDue, this, &ReminderVM::reminderDue);
     connect(core, &AppCore::toast, this, &ReminderVM::toast);
     connect(core, &AppCore::escalationChanged, this, &ReminderVM::escalationChanged);
     // 等级变化也要刷新 current：QML 从 current.escalationLevel 读状态。
     connect(core, &AppCore::escalationChanged, this, &ReminderVM::currentChanged);
     connect(core, &AppCore::pausedChanged, this, &ReminderVM::pausedChanged);
+}
+
+void ReminderVM::confirmActive(qint64 id)
+{
+    if (!actionsLocked() && id > 0 && id == activeOccurrenceId())
+        confirm(id);
+}
+
+void ReminderVM::snoozeActive(qint64 id)
+{
+    if (!actionsLocked() && id > 0 && id == activeOccurrenceId())
+        snooze(id);
 }
 
 QVariantList ReminderVM::today() const

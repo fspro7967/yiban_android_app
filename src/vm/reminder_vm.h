@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
@@ -15,6 +16,7 @@ class ReminderVM : public QObject
 
     Q_PROPERTY(QVariantList today READ today NOTIFY todayChanged)
     Q_PROPERTY(qint64 activeOccurrenceId READ activeOccurrenceId NOTIFY activeOccurrenceChanged)
+    Q_PROPERTY(bool actionsLocked READ actionsLocked NOTIFY actionsLockedChanged)
     Q_PROPERTY(QVariantMap current READ current NOTIFY currentChanged)
     Q_PROPERTY(QVariantMap next READ next NOTIFY currentChanged)
     Q_PROPERTY(QVariantList upcoming READ upcoming NOTIFY currentChanged)
@@ -35,6 +37,9 @@ public:
 
     QVariantList today() const;
     qint64 activeOccurrenceId() const;
+    bool actionsLocked() const { return m_switchGuard.isActive(); }
+    Q_INVOKABLE void confirmActive(qint64 id);
+    Q_INVOKABLE void snoozeActive(qint64 id);
     QVariantMap current() const;
     QVariantMap next() const;
     QVariantList upcoming() const;
@@ -64,6 +69,7 @@ public:
     Q_INVOKABLE void triggerDemoReminder(); // 仅演示用：模拟一次到点
 
 signals:
+    void actionsLockedChanged();
     void todayChanged();
     void currentChanged();
     void nowChanged();
@@ -78,5 +84,6 @@ signals:
     void toast(const QString &text);
 
 private:
+    QTimer m_switchGuard;
     qint64 m_focusedId = 0;
 };

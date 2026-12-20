@@ -6,6 +6,29 @@
 class TestWifi : public QObject {
     Q_OBJECT
 private slots:
+    void burstLimit() {
+        WifiLink link;
+        link.resume();
+        QVERIFY(link.bound());
+        QNetworkAccessManager net;
+        net.setProxy(QNetworkProxy::NoProxy);
+        auto send = [&](QString path) {
+            QNetworkRequest req(QUrl(QString("http://127.0.0.1:%1/home/").arg(link.testPort()) + path));
+            req.setTransferTimeout(2000);
+            auto *reply = path == "display" ? net.get(req) : net.post(req, QByteArray("{}"));
+            QEventLoop wait;
+            connect(reply, &QNetworkReply::finished, &wait, &QEventLoop::quit);
+            wait.exec();
+            reply->deleteLater();
+            return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        };
+        for (int i = 0; i < 20; ++i)
+            QCOMPARE(send("display"), 403);
+        QCOMPARE(send("presence"), 429);
+        QCOMPARE(send("ack"), 429);
+        QTest::qWait(1050);
+        QCOMPARE(send("display"), 403);
+    }
     void hotspot() {
         WifiLink link;
         link.handleAck = [](const QJsonObject &) { return QString(); };
