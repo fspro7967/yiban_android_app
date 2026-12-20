@@ -1400,10 +1400,7 @@ bool AppCore::markEscalated(qint64 occurrenceId, QString *error)
 void AppCore::sos()
 {
     appendEvent(0, QStringLiteral("escalate"), QStringLiteral("sos"));
-    logOperation(QStringLiteral("呼救"),
-                 QStringLiteral("发出紧急呼救，通知%1")
-                     .arg(m_caregiverName.isEmpty() ? QStringLiteral("家人") : m_caregiverName));
-    emit toast(QStringLiteral("已通知 %1").arg(m_caregiverName.isEmpty() ? QStringLiteral("家人") : m_caregiverName));
+    logOperation(QStringLiteral("呼救"), QStringLiteral("已触发紧急呼救"));
 }
 
 void AppCore::triggerDemoReminder()

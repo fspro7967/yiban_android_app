@@ -87,6 +87,7 @@ private slots:
     void localWorksWhileModelBusy();
     void localNotInModelMemory();
     void doneChoiceDroppedByCrisis();
+    void sosDiscardsLocalDialog();
     void crisisEndedByVoiceSos();        // 已喊"救命救命"进呼救：不重问、不再自动呼救
     void failureHasNoTechnicalWords_data();
     void failureHasNoTechnicalWords();
@@ -1146,6 +1147,33 @@ void TestAssistantVm::doneChoiceDroppedByCrisis()
     vm.ask(QStringLiteral("我胸口疼"));
     QVERIFY(vm.crisisPending());
     QVERIFY(vm.m_doneChoices.isEmpty());
+}
+
+void TestAssistantVm::sosDiscardsLocalDialog()
+{
+    freshAt(8, 15);
+    addDaily("吃降压药", "08:00");
+    addDaily("吃钙片", "08:10");
+    AssistantVM vm;
+    QSignalSpy cancelled(&vm, &AssistantVM::planCancelled);
+    vm.ask("药吃过了");
+    QCOMPARE(vm.m_doneChoices.size(), 2);
+    vm.endCrisisForSos();
+    QVERIFY(vm.m_doneChoices.isEmpty());
+    vm.proposePlan("每天早上八点提醒我");
+    QVERIFY(vm.draftPending());
+    vm.endCrisisForSos();
+    QVERIFY(!vm.draftPending());
+    QVERIFY(!vm.m_draftTimer->isActive());
+    vm.ask("钙片吃过了");
+    QVERIFY(vm.confirmPending());
+    vm.endCrisisForSos();
+    QVERIFY(!vm.m_confirmTimer->isActive());
+    QVERIFY(vm.pendingPlan().isEmpty());
+    vm.confirmPlan();
+    QVERIFY(stateOf("吃钙片") != "confirmed");
+    QVERIFY(cancelled.isEmpty());
+    QCOMPARE(vm.sentRequestCount(), 0);
 }
 
 void TestAssistantVm::crisisEndedByVoiceSos()

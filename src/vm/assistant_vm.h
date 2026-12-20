@@ -107,7 +107,7 @@ public:
     // R-4：全局危机确认层的两个按钮，不经过文字判断直接决断。
     Q_INVOKABLE void confirmCrisis();   // 点"叫家人/打120" → 进呼救
     Q_INVOKABLE void cancelCrisis();    // 点"不用" → 取消
-    // 已经从别处（喊"救命救命"）进了呼救：不再等回答、不重问，也不播报、不发确认/取消信号。
+    // 已经从按钮或呼救词进了呼救，清空普通对话：不再等回答、不重问，也不播报、不发确认/取消信号。
     Q_INVOKABLE void endCrisisForSos();
     // 清空最近几轮记忆（不碰陪伴记录 / 档案）。
     Q_INVOKABLE void clearMemory();
@@ -140,6 +140,7 @@ signals:
     // planConfirmed — 老人确认且已写库一次，message 用于播报"已设好……"。
     // planCancelled — 否定 / 超时 / 写库失败，message 用于播报"好的，那就不改了"。
     // planClarify — 有一处没听准，question 用于显示 + 播报。draftPending 为真时下一句只补那一项。
+    void dialogInterrupted(); // 清除屏幕上的反问，不播报取消提示
     void planClarify(const QString &question);
     void planProposed(const QString &reply);
     void planConfirmed(const QString &message);
@@ -161,6 +162,7 @@ private:
     void reaskCrisis();                  // R-3：听不懂/第一次超时时重问一次
     void onCrisisTimeout();              // R-3：无人回答的超时处理（重问→自动进倒计时）
     // W1-5：等确认时下一句先到这里判断（否定词优先），不写库就不发模型。
+    void interruptLocalDialog();
     void handleConfirmAnswer(const QString &answer);
     // 把解析结果变成反问或待确认提案。
     QVariantMap acceptPlan(const PlanIntent::Result &result);

@@ -91,13 +91,6 @@ ApplicationWindow {
             callScreen.startEmergency()
     }
 
-    // 喊"救命救命"：先收起危机问句，否则它（z 70）会盖住倒计时，拨出后还会再问、再呼救一次。
-    function startVoiceSos() {
-        AssistantVM.endCrisisForSos()
-        crisisConfirm.hide()
-        startCrisisSos()
-    }
-
     function stopSos() {
         if (callScreen.active)
             callScreen.cancel()
@@ -267,6 +260,9 @@ ApplicationWindow {
         // 呼救页打开期间让出麦克风，不让唤醒词采集和倒计时/拨号抢（审计 PR #18 A-1）
         onActiveChanged: {
             if (active) {
+                // 按钮、呼救词和危机问答共用入口。没有实际打开倒计时就不清理对话。
+                AssistantVM.endCrisisForSos()
+                crisisConfirm.hide()
                 VoiceVM.pauseListening()
             } else {
                 // 倒计时结束或取消：清掉"本次呼救来自语音"的标记，别串到下一次按钮呼救（审计第二轮 P1-4）
@@ -381,7 +377,7 @@ ApplicationWindow {
         function onToast(text) { toast.show(text) }
         function onCommandRejected(code, message) { toast.show(message) }
         // 语音命中呼救词：5 秒可取消倒计时，有联系人通知家人，没有就打开 120 拨号
-        function onVoiceSosRequested(word) { window.startVoiceSos() }
+        function onVoiceSosRequested(word) { window.startCrisisSos() }
     }
 
     Connections {
