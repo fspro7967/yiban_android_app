@@ -24,7 +24,7 @@ Rectangle {
             return "雷达：没有人"
         var text = p.moving ? "雷达：有人在活动" : "雷达：有人，静止"
         if (!p.moving && p.still_s !== undefined)
-            text += " " + Math.round(p.still_s / 60) + " 分钟"
+            text += p.still_s < 60 ? " " + p.still_s + " 秒" : " " + Math.floor(p.still_s / 60) + " 分钟"
         if (p.dist_cm !== undefined)
             text += "，距离约 " + (p.dist_cm / 100).toFixed(1) + " 米"
         return text
@@ -50,7 +50,7 @@ Rectangle {
             AppText {
                 theme: card.theme
                 role: "body"
-                text: "蓝牙连接"
+                text: BoardVM.wifiMode ? "Wi-Fi 热点" : "蓝牙连接"
             }
 
             AppText {
@@ -69,6 +69,25 @@ Rectangle {
             }
         }
 
+        AppText {
+            width: parent.width
+            theme: card.theme
+            role: "label"
+            color: card.theme.inkSoft
+            text: BoardVM.wifiMode ? "S3 负责雷达和按键，C3 控制灯板。请保持应用在前台。正式提醒短按确认，长按 1.2 秒稍后提醒。" : "外设板带人体雷达、灯板和确认键。提醒的声音仍然从手机或音箱出。"
+            wrapMode: Text.WordWrap
+        }
+
+        AppButton {
+            width: parent.width
+            visible: BoardVM.wifiMode && BoardVM.ready && BoardVM.panelReady
+            theme: card.theme
+            text: BoardVM.demoEnabled ? "停止联动演示" : "开始联动演示"
+            subtitle: "有人亮绿灯，静止 15 秒闪红灯，短按 BOOT 确认"
+            kind: "secondary"
+            onClicked: BoardVM.setDemo(!BoardVM.demoEnabled)
+        }
+
         // ---- 还没绑定：扫描并挑一台 ----
 
         AppButton {
@@ -77,7 +96,7 @@ Rectangle {
             height: card.theme.touch
             visible: card.choosing
             theme: card.theme
-            text: BoardVM.scanning ? "停止扫描" : "扫描附近的外设板"
+            text: BoardVM.wifiMode ? "开启 Wi-Fi 监听" : BoardVM.scanning ? "停止扫描" : "扫描附近的外设板"
             kind: BoardVM.scanning ? "secondary" : "primary"
             onClicked: BoardVM.scanning ? BoardVM.stopScan() : BoardVM.startScan()
         }
@@ -129,7 +148,7 @@ Rectangle {
             visible: BoardVM.ready
             theme: card.theme
             role: "label"
-            text: "已发出 " + BoardVM.sentCount + " 条（含每 5 秒一次的心跳），收到 " + BoardVM.receivedCount + " 条"
+            text: BoardVM.wifiMode ? "显示轮询 " + BoardVM.sentCount + " 次，收到上报 " + BoardVM.receivedCount + " 条" : "已发出 " + BoardVM.sentCount + " 条（含每 5 秒一次的心跳），收到 " + BoardVM.receivedCount + " 条"
             wrapMode: Text.WordWrap
         }
 
@@ -160,14 +179,14 @@ Rectangle {
             height: card.theme.touch
             visible: !card.choosing
             theme: card.theme
-            text: BoardVM.bound ? "解除绑定" : "取消连接"
+            text: BoardVM.wifiMode ? "关闭 Wi-Fi 监听" : BoardVM.bound ? "解除绑定" : "取消连接"
             kind: "secondary"
             onClicked: BoardVM.forget()
         }
 
         AppText {
             width: parent.width
-            visible: BoardVM.bound
+            visible: !BoardVM.wifiMode && BoardVM.bound
             theme: card.theme
             role: "label"
             color: card.theme.inkSoft
