@@ -129,6 +129,8 @@ public final class AudioCapture {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
         final short[] buffer = new short[CHUNK_SAMPLES];
         int zeroReads = 0;
+        int silentChunks = 0;
+        boolean silenceReported = false;
         try {
             while (s.running) {
                 final int read = s.rec.read(buffer, 0, buffer.length);
@@ -146,6 +148,28 @@ public final class AudioCapture {
                     continue;
                 }
                 zeroReads = 0;
+                // 静音检测（审计第二轮）：Android 9+ 后台/灭屏时 AudioRecord 不报错，只会一直给全零。
+                // 连续 25 块（约 2.5 秒）全零才上报一次，避免把正常停顿当成故障。
+                boolean allZero = true;
+                for (int i = 0; i < read; i++) {
+                    if (buffer[i] != 0) {
+                        allZero = false;
+                        break;
+                    }
+                }
+                if (allZero) {
+                    if (++silentChunks >= 25 && !silenceReported) {
+                        silenceReported = true;
+                        Log.w(TAG, "连续收到全零，可能被系统静音");
+                        try {
+                            onMicSilenced();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } else {
+                    silentChunks = 0;
+                    silenceReported = false;
+                }
                 onPcm(buffer, read);
             }
         } catch (Throwable t) {
@@ -153,6 +177,9 @@ public final class AudioCapture {
             // 闹钟/SOS/设备心跳都会跟着挂，所以这里必须兜住。
             Log.w(TAG, "采集线程异常，停止采集", t);
         } finally {
+            // s.running 还是 true = 不是 stop() 叫停的，是线程自己退出来的（出错/麦克风没了）：
+            // 通知 C++ 清标志并重试（审计 PR #18 B-3）。
+            final boolean unexpected = s.running;
             s.running = false;   // 只改本会话的标志
             try {
                 s.rec.stop();
@@ -160,6 +187,12 @@ public final class AudioCapture {
                 // 没在录的时候 stop 会抛，忽略即可
             }
             s.rec.release();     // 由采集线程负责释放
+            if (unexpected) {
+                try {
+                    onCaptureStopped();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 
@@ -187,4 +220,10 @@ public final class AudioCapture {
 
     /** C++ 实现：src/voice/kws_engine.cpp 的 Java_com_yiban_elder_AudioCapture_onPcm */
     private static native void onPcm(short[] samples, int count);
+
+    /** C++ 实现：采集线程意外退出时通知（kws_engine.cpp 的 onCaptureStopped） */
+    private static native void onCaptureStopped();
+
+    /** C++ 实现：连续收到全零静音时上报（kws_engine.cpp 的 onMicSilenced） */
+    private static native void onMicSilenced();
 }

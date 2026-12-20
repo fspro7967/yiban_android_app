@@ -68,9 +68,17 @@ public final class YibanPlatform {
     private static volatile boolean sListening = false;
     /** 一次识别只回传一次结果（onResults / onError / 超时 只认第一个）。 */
     private static volatile boolean sVoiceResultSent = false;
+    // 每次开始识别递增：旧会话迟到的回调/超时不能影响新一轮（审计 PR #18 第二轮 P2-3）
+    private static volatile long sVoiceSession = 0;
 
     /** C++ 侧 platform.cpp 注册的 native 回调：把识别到的原始文本送回主线程处理。 */
     public static native void onVoiceResult(String text);
+    /** 系统识别起不来（没有服务 / 服务没权限 / 没网……），和"没听清"分开报。 */
+    public static native void onVoiceUnavailable(String reason);
+    // 这么久还没准备好收音，就当识别服务不可用。要明显短于 VoiceVM 的 8 秒待机超时
+    private static final int ASR_READY_TIMEOUT_MS = 4000;
+    // AG2：通知栏「关闭」按钮 → C++ 关掉「叫一声就应」开关（ListenService 调）
+    public static native void onListenStopRequested();
 
     private YibanPlatform() {
     }
@@ -478,27 +486,61 @@ public final class YibanPlatform {
      * 意图判定交给 C++ 的 VoiceIntent，这里不碰业务。
      */
     public static synchronized void startListening(Context ctx) {
-        if (ctx == null || !canListen(ctx)) {
-            // 静默回传空串：C++ 侧判定为 Unknown，只提示"没听清"，不动作。
-            fireVoiceResult("");
+        startListeningInternal(ctx, 3000);
+    }
+
+    /**
+     * AG2：唤醒后"听一句"用。和提醒确认走同一条识别，但超时更长
+     * （问一句话 3 秒太短）；结果由 C++ 侧按模式分流到 assistant 回调。
+     */
+    public static synchronized void startListeningForAssistant(Context ctx, int timeoutMs) {
+        startListeningInternal(ctx, timeoutMs <= 0 ? 8000 : timeoutMs);
+    }
+
+    private static synchronized void startListeningInternal(Context ctx, int timeoutMs) {
+        // SpeechRecognizer 只能在主线程创建/启动（Android 主线程检查）。Qt 侧如果不是从
+        // Android 主线程调过来，会抛异常并被下面的 catch 吞掉，表现为"永远没结果"。
+        // 审计 PR #18 §5：先保险兜到主线程，再走原逻辑。
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            final Context appCtx = ctx;
+            final int t = timeoutMs;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(
+                    () -> startListeningInternal(appCtx, t));
             return;
         }
         stopListeningLocked();
-        sVoiceResultSent = false;
+        sVoiceResultSent = false;      // 必须在下面的检查之前复位，否则第二次起失败结果会被吞掉
+        if (ctx == null || !canListen(ctx)) {
+            // 提醒确认那条路仍收到空串（只提示"没听清"）；"听一句"会念出来。
+            fireVoiceUnavailable("没有识别服务或麦克风权限");
+            return;
+        }
+        final long session = ++sVoiceSession;
         try {
             final Context app = ctx.getApplicationContext();
+            final boolean[] ready = { false };      // 只在主线程读写
             sRecognizer = SpeechRecognizer.createSpeechRecognizer(app);
             sRecognizer.setRecognitionListener(new RecognitionListener() {
-                @Override public void onReadyForSpeech(android.os.Bundle params) { sListening = true; }
-                @Override public void onBeginningOfSpeech() { }
+                @Override public void onReadyForSpeech(android.os.Bundle params) {
+                    ready[0] = true;
+                    sListening = true;
+                }
+                @Override public void onBeginningOfSpeech() { ready[0] = true; }
                 @Override public void onRmsChanged(float rmsdB) { }
                 @Override public void onBufferReceived(byte[] buffer) { }
                 @Override public void onEndOfSpeech() { sListening = false; }
                 @Override public void onError(int error) {
+                    if (session != sVoiceSession) return;
                     Log.w("YibanPlatform", "ASR error=" + error);
-                    fireVoiceResult("");   // 认不出是常态，降级为按钮
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH
+                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        fireVoiceResult("");   // 认不出是常态，降级为按钮
+                    } else {
+                        fireVoiceUnavailable("错误码 " + error);
+                    }
                 }
                 @Override public void onResults(android.os.Bundle results) {
+                    if (session != sVoiceSession) return;
                     ArrayList<String> matches = results.getStringArrayList(
                             SpeechRecognizer.RESULTS_RECOGNITION);
                     fireVoiceResult(matches == null || matches.isEmpty()
@@ -514,16 +556,25 @@ public final class YibanPlatform {
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
             sRecognizer.startListening(intent);
-            // 3 秒没出结果就放弃，绝不把提醒流程卡住（接口冻结清单规则 2）。
+            // 有的识别服务既不报错也不开始收音（真机 12-20：默认服务没有麦克风权限），早点报出来。
+            if (timeoutMs > ASR_READY_TIMEOUT_MS) {
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    if (session == sVoiceSession && !sVoiceResultSent && !ready[0]) {
+                        Log.w("YibanPlatform", "ASR not ready in " + ASR_READY_TIMEOUT_MS + "ms");
+                        fireVoiceUnavailable("识别服务没有响应");
+                    }
+                }, ASR_READY_TIMEOUT_MS);
+            }
+            // 超时没出结果就放弃，绝不把流程卡住（接口冻结清单规则 2）。
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                if (!sVoiceResultSent) {
-                    Log.w("YibanPlatform", "ASR timeout 3s -> fallback to buttons");
+                if (session == sVoiceSession && !sVoiceResultSent) {
+                    Log.w("YibanPlatform", "ASR timeout " + timeoutMs + "ms");
                     fireVoiceResult("");
                 }
-            }, 3000);
+            }, timeoutMs);
         } catch (Throwable t) {
             Log.w("YibanPlatform", "startListening failed: " + t);
-            fireVoiceResult("");
+            fireVoiceUnavailable("启动失败");
         }
     }
 
@@ -540,12 +591,30 @@ public final class YibanPlatform {
         stopListeningLocked();
     }
 
+    /** 和 fireVoiceResult 共用"只回传一次"：先释放识别器（让出麦克风）再通知。 */
+    private static void fireVoiceUnavailable(String reason) {
+        if (sVoiceResultSent) return;
+        sVoiceResultSent = true;
+        stopListeningLocked();
+        try {
+            onVoiceUnavailable(reason);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static synchronized void stopListening() {
+        // SpeechRecognizer 只能在主线程操作：和 start 一样先兜到主线程（审计第二轮 P2-5）
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(
+                    () -> stopListening());
+            return;
+        }
         stopListeningLocked();
     }
 
     private static void stopListeningLocked() {
         sListening = false;
+        sVoiceSession++;   // 让旧会话迟到的回调/超时失效
         if (sRecognizer != null) {
             try {
                 sRecognizer.stopListening();

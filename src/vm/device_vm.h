@@ -124,6 +124,8 @@ public:
     // 无麦克风权限时先申请权限并发 toast，不启动识别、绝不崩。
     Q_INVOKABLE void startVoiceConfirm(qint64 occurrenceId);
     Q_INVOKABLE void stopVoiceConfirm();
+    // 语音呼救倒计时被取消/结束时由 QML 调：清掉"本次呼救来自语音"的标记（审计第二轮 P1-4）
+    Q_INVOKABLE void clearPendingVoiceSos();
     Q_INVOKABLE void sos(int level);
     Q_INVOKABLE void enterKiosk();
     Q_INVOKABLE void exitKiosk();
@@ -152,6 +154,9 @@ signals:
     void demoModeChanged();
     void testingConnectionChanged();
     void sosTriggered(int level);
+    // 语音命中呼救词：交给 Main.qml 的 window.startSos()（有联系人检查 + 5 秒可取消倒计时），
+    // 不直接 sos(1)。审计 PR #18 A-1。
+    void voiceSosRequested(const QString &word);
     void commandRejected(const QString &code, const QString &message);
     void toast(const QString &text);
 
@@ -202,6 +207,14 @@ private:
     bool m_speaking = false;
     qint64 m_voiceOccurrenceId = 0;  // B2-9：这次语音确认针对的提醒
     bool m_voiceListening = false;
+    quint64 m_voiceSession = 0;       // 语音确认会话号：超时兜底只停自己那一次（审计第二轮 P2-3）
+    bool m_micGranted = false;        // 上一次刷新时的麦克风权限（从无到有时让 VoiceVM 重试开麦）
+    QString m_lastVoiceFailure;       // 上次提示过的语音错误码（同错只弹一次）
+    qint64 m_lastVoiceSosAt = 0;      // 上一次语音呼救尝试的时间
+    bool m_lastVoiceSosDelivered = false; // 上一次语音呼救真的拨出/发了短信（冷却依据）
+    bool m_pendingVoiceSos = false;   // 这次 sos() 是语音触发的（决定短信文案）
+    QTimer *m_pendingVoiceSosTimer = nullptr; // 15 秒清来源标记；重喊时重新计时（审计第三轮 S-4）
+    QString m_voiceSosWord;           // 语音触发的呼救词（写进短信）
     QString m_role = QStringLiteral("elder");
     QString m_serverUrl = QStringLiteral("http://101.245.109.50:8000/v1");
     bool m_networkInfoReady = false; // 系统联网状态后端是否加载成功

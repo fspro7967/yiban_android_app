@@ -19,7 +19,7 @@ Item {
 
     anchors.fill: parent
     visible: active
-    z: 70 // 高于 CallScreen(60) 之下的确认层；呼救真正开始后由 CallScreen 盖住
+    z: 70 // 高于 CallScreen(60)，所以开始呼救前必须先 hide()，否则倒计时看不见
 
     function show(text) {
         question = text

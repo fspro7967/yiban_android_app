@@ -16,6 +16,8 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QGuiApplication>
+#include <QMetaObject>
 #include <QSettings>
 #include <QSharedPointer>
 #include <QNetworkInformation>
@@ -23,6 +25,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocale>
+#include <QMetaObject>
 #include <QRegularExpression>
 #include <QTextToSpeech>
 #include <QTime>
@@ -107,6 +110,13 @@ DeviceVM::DeviceVM(QObject *parent)
         emit audioChanged();
     });
 
+    // 语音呼救的"来源"标记 15 秒后清掉；每次重新喊都会 restart，不会被上一轮的定时器提前清（S-4）
+    m_pendingVoiceSosTimer = new QTimer(this);
+    m_pendingVoiceSosTimer->setSingleShot(true);
+    connect(m_pendingVoiceSosTimer, &QTimer::timeout, this, [this] {
+        m_pendingVoiceSos = false;
+    });
+
     AppCore *core = AppCore::instance();
     connect(core, &AppCore::toast, this, &DeviceVM::toast);
     connect(core, &AppCore::demoModeChanged, this, &DeviceVM::demoModeChanged);
@@ -164,9 +174,24 @@ DeviceVM::DeviceVM(QObject *parent)
             });
     connect(VoiceVM::instance(), &VoiceVM::speechCancelled,
             this, &DeviceVM::stopSpeaking);
+    // 语音后端准备失败 / 麦克风打不开：写操作日志，同一个错误只弹一次提示（审计 B-8）。
+    connect(VoiceVM::instance(), &VoiceVM::failed, this,
+            [this](const QString &code, const QString &message) {
+                AppCore::instance()->logOperation(QStringLiteral("语音"), message);
+                if (m_lastVoiceFailure == code)
+                    return;
+                m_lastVoiceFailure = code;
+                emit toast(message);
+            });
+    // 语音恢复在听了：同一种错误下次还可以再提示一次（审计第二轮 P2-9：m_lastVoiceFailure 永不重置）
+    connect(VoiceVM::instance(), &VoiceVM::stateChanged, this, [this] {
+        if (VoiceVM::instance()->state() == QLatin1String("listening"))
+            m_lastVoiceFailure.clear();
+    });
     // 播报结束（m_speakTimer 估算时长后复位 speaking）同步告诉 VoiceVM，恢复监听状态。
+    // 不再用 state() == "speaking" 判断：播报中关掉开关时状态会先变，播完就再也不复位（审计 B-4）。
     connect(this, &DeviceVM::audioChanged, this, [this] {
-        if (!m_speaking && VoiceVM::instance()->state() == QLatin1String("speaking"))
+        if (!m_speaking)
             VoiceVM::instance()->handleSpeechFinished();
     });
 
@@ -200,12 +225,42 @@ DeviceVM::DeviceVM(QObject *parent)
                 VoiceVM::instance()->say(message, QStringLiteral("assistant"));
             });
 
-    // W3 / ADR-0001：呼救词本地命中后直连 SOS，不经过 agent、不经过二次确认。
-    // 原来这个信号没有任何 connect——"呼救词→SOS"实际是断的，属安全事故级缺口。
+    // W3 / ADR-0001：呼救词本地命中 → 走和按钮同一条呼救入口（Main.qml 的 startSos()，
+    // 它有联系人检查 + 5 秒可取消倒计时），不再直接 sos(1)（审计 PR #18 A-1）。
+    // 冷却只在"上一次语音呼救真的拨出/发出短信"后 60 秒内生效；取消或失败不冷却。
     connect(VoiceVM::instance(), &VoiceVM::sosWordHeard, this, [this](const QString &word) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (m_lastVoiceSosDelivered && m_lastVoiceSosAt > 0
+                && now - m_lastVoiceSosAt < 60000) {
+            AppCore::instance()->logOperation(
+                QStringLiteral("呼救"),
+                QStringLiteral("60 秒内重复的语音呼救「%1」，已忽略").arg(word));
+            return;
+        }
+        // 没填紧急联系人也要帮到底：Main.qml 会改走 120 倒计时（和危机问答一致），并念出来。
+        const bool hasContact = !AppCore::instance()->caregiverPhone().trimmed().isEmpty();
+        m_voiceSosWord = word;
+        m_pendingVoiceSos = true;
+        m_lastVoiceSosAt = now;
+        m_lastVoiceSosDelivered = false;   // 等 sos() 真的拨出/发短信才置 true
+        // 兜底：如果 startSos() 因为倒计时已开等原因直接返回，15 秒后清掉来源标记，
+        // 否则下一次按钮呼救的短信会写成"手机听到…喊救命"（审计第二轮 P1-4）。
+        // 用成员定时器 restart，重新喊时不会被上一轮提前清掉（第三轮 S-4）。
+        m_pendingVoiceSosTimer->start(15000);
         AppCore::instance()->logOperation(
-            QStringLiteral("呼救"), QStringLiteral("识别到呼救词「%1」，触发 SOS").arg(word));
-        sos(1);
+            QStringLiteral("呼救"), (hasContact ? QStringLiteral("识别到呼救词「%1」，进入呼救倒计时")
+                                                  : QStringLiteral("识别到呼救词「%1」，没有紧急联系人，进入拨打 120 倒计时"))
+                                          .arg(word));
+        emit voiceSosRequested(word);
+        // 灭屏 / 切到后台时用户看不到倒计时也取消不了：用全屏通知把倒计时页拉到前台
+        // （审计 PR #18 第二轮 P1-3）。前台时不发，免得平白多一条通知。
+        QGuiApplication *gui = qobject_cast<QGuiApplication *>(QCoreApplication::instance());
+        if (!gui || gui->applicationState() != Qt::ApplicationActive) {
+            Platform::notify(9002, QStringLiteral("紧急呼救"),
+                             hasContact ? QStringLiteral("听到呼救词，5 秒后联系家人，点开可取消")
+                                        : QStringLiteral("听到呼救词，5 秒后打开 120 拨号，点开可取消"),
+                             true);
+        }
     });
 
     // 陪伴记录上云：对话由上面两根线攒进 AppCore，SyncVM 防抖上传、成功后清空。
@@ -293,9 +348,18 @@ void DeviceVM::refreshPermissions()
         return;
     m_permissionCache = current;
     m_permissionDiagnostics = diagnostics;
+
+    // AG2：麦克风从"没授权"变成"已授权"时，让 VoiceVM 重试开麦（审计 PR #18 A-2）。
+    // 系统申请权限没有结果回调，这里是最可靠的发现点。
+    const bool micGranted = Platform::hasPermission(Platform::Permission::Microphone);
+    const bool justGranted = micGranted && !m_micGranted;
+    m_micGranted = micGranted;
+
     emit permissionChanged();
     // B2-9：麦克风权限变化会改变 voiceAvailable，通知 QML 重算绑定。
     emit voiceChanged();
+    if (justGranted && VoiceVM::instance()->enabled())
+        QMetaObject::invokeMethod(VoiceVM::instance(), "retryListening", Qt::QueuedConnection);
 }
 
 void DeviceVM::refreshToken()
@@ -774,9 +838,22 @@ void DeviceVM::unpair()
 
 // ---------------------------------------------------------------- 语音
 
+namespace {
+// AG2：用户主动触发的应答（唤醒"我在"、呼救、助手回复）不受"语音播报"开关限制。
+// 关掉播报只应该管到点自动提醒，否则喊醒没声音，用户以为坏了（审计 PR #18 A-3）。
+bool isInteractiveTag(const QString &tag)
+{
+    return tag.startsWith(QStringLiteral("manual"))
+            || tag.startsWith(QStringLiteral("sos"))
+            || tag.startsWith(QStringLiteral("assistant"));
+}
+} // namespace
+
 void DeviceVM::speak(const QString &text, const QString &tag)
 {
-    if (text.trimmed().isEmpty() || !m_voiceEnabled)
+    if (text.trimmed().isEmpty())
+        return;
+    if (!m_voiceEnabled && !isInteractiveTag(tag))
         return;
     // AG2 第二阶段：统一出声出口。夜间安静 / 重复抑制的判定留在这里，
     // 风格清洗和"播报时不监听"在 VoiceVM.say() 里做一次。
@@ -785,20 +862,33 @@ void DeviceVM::speak(const QString &text, const QString &tag)
 
 void DeviceVM::doSpeak(const QString &text, const QString &tag)
 {
-    if (text.trimmed().isEmpty() || !m_voiceEnabled)
+    if (text.trimmed().isEmpty())
         return;
+    if (!m_voiceEnabled && !isInteractiveTag(tag))
+        return;
+    // 桌面（CI 没有音频，QTextToSpeech 在 speech-dispatcher 上会卡住）仍遵守"语音播报"开关；
+    // A-3 的"交互类不出声也要播"只针对 Android（那边走 Platform::speak）。
+    // 注意要复位 VoiceVM 的 speaking，否则 say() 之后状态会卡在 speaking。
+    if (!Platform::isAndroid() && !m_voiceEnabled) {
+        if (VoiceVM::instance()->state() == QLatin1String("speaking"))
+            VoiceVM::instance()->handleSpeechFinished();
+        return;
+    }
 
     const bool manual = tag.startsWith(QStringLiteral("manual"));
     const bool emergency = tag.startsWith(QStringLiteral("sos"));
+    const bool assistant = tag.startsWith(QStringLiteral("assistant"));
     // 夜间安静只拦"到点自动播报"：用户主动点的和呼救播报必须出声，
     // 否则半夜发病按呼救反而没声音，这是安全事故。
-    if (nightQuietNow() && !manual && !emergency)
+    // 助手回复也是用户问出来的（夜里能喊醒，就该听得到回答，审计第二轮 P2-4）。
+    if (nightQuietNow() && !manual && !emergency && !assistant)
         return;
 
     if (Platform::isAndroid()) {
         // 闹钟服务已经念过这句了（全屏界面被顶起来时 QML 会再调一次 speak），
-        // 20 秒内不重复，否则同一句话连念两遍像卡带。用户主动点的不受限制。
-        if (!manual && Platform::wasSpokenRecently(20000))
+        // 20 秒内不重复，否则同一句话连念两遍像卡带。用户主动点的、呼救播报和
+        // 助手回复不受限制（审计 A-3：连续喊两次"小伴小伴"，第二次不能被拦）。
+        if (!manual && !emergency && !assistant && Platform::wasSpokenRecently(20000))
             return;
         if (!Platform::canSpeak()) {
             emit commandRejected(QStringLiteral("audio_unavailable"),
@@ -808,8 +898,10 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
         Platform::speak(text);
         m_speaking = true;
         emit audioChanged();
-        // 系统 TTS 没有回调，按字数估一个时长把 speaking 复位（200ms/字，1.5–15s）
-        m_speakTimer->start(qBound(1500, int(text.length()) * 200, 15000));
+        // 系统 TTS 没有回调，按字数估一个时长把 speaking 复位（200ms/字，1.5–20s）。
+        // 语速慢的时候每个字占的时间更长：0.75 倍速 → 约 267ms/字（审计 PR #18 B-7）。
+        const double msPerChar = 200.0 / qBound(0.5, m_speechRate, 2.0);
+        m_speakTimer->start(qBound(1500, int(text.length() * msPerChar), 20000));
         return;
     }
 
@@ -862,11 +954,22 @@ void DeviceVM::startVoiceConfirm(qint64 occurrenceId)
         return;
     }
 
+    // AG2：先暂停 KWS 采集，再停播报，再启动系统识别——否则两边抢麦克风，
+    // 谁被静音取决于 ROM（审计 PR #18 A-4）。
+    VoiceVM::instance()->pauseListening();
     // 录音时把正在念的播报停掉，否则识别到的是 TTS 自己的声音。
     stopSpeaking();
     m_voiceListening = true;
     emit voiceListeningChanged();
     Platform::startVoiceListening();
+    // Platform::startVoiceListening() 在 context 无效时会直接返回、没有任何回调，
+    // 这里加个兜底，避免 VoiceVM 一直停在 paused。
+    // 按会话号区分：上一轮的兜底定时器不能把下一轮刚开始的识别停掉（审计第二轮 P2-3）。
+    const quint64 session = ++m_voiceSession;
+    QTimer::singleShot(4000, this, [this, session] {
+        if (m_voiceSession == session && m_voiceListening)
+            stopVoiceConfirm();
+    });
 }
 
 void DeviceVM::stopVoiceConfirm()
@@ -877,14 +980,28 @@ void DeviceVM::stopVoiceConfirm()
     Platform::stopVoiceListening();
     m_voiceListening = false;
     emit voiceListeningChanged();
+    VoiceVM::instance()->resumeListening();
+}
+
+void DeviceVM::clearPendingVoiceSos()
+{
+    m_pendingVoiceSos = false;
+    if (m_pendingVoiceSosTimer)
+        m_pendingVoiceSosTimer->stop();
+    Platform::cancelNotification(9002);   // 清掉上面那条全屏呼救通知（审计第二轮 P1-3）
 }
 
 void DeviceVM::onVoiceResult(const QString &text)
 {
-    if (m_voiceListening) {
-        m_voiceListening = false;
-        emit voiceListeningChanged();
-    }
+    // 不是本次语音确认的结果（例如听一句被呼救页打断后迟到的）：直接忽略，
+    // 不能多恢复一次把呼救页的暂停给解掉（审计第三轮 S-3）。
+    if (!m_voiceListening)
+        return;
+
+    // 无论哪个分支返回，麦克风都要还给 KWS（审计 A-4：恢复放在最开头）。
+    VoiceVM::instance()->resumeListening();
+    m_voiceListening = false;
+    emit voiceListeningChanged();
 
     const VoiceIntent::Intent intent = VoiceIntent::classify(text);
 
@@ -934,6 +1051,9 @@ void DeviceVM::sos(int level)
     AppCore *core = AppCore::instance();
     core->sos(); // 先记事件：即使下面拨号失败，日志里也要有这次呼救
 
+    const bool fromVoice = m_pendingVoiceSos;
+    m_pendingVoiceSos = false;   // 一次性：这次呼救的来源（决定短信文案）
+
     const QString phone = core->caregiverPhone();
     const QString name = core->elderName().isEmpty() ? QStringLiteral("老人")
                                                      : core->elderName();
@@ -956,11 +1076,21 @@ void DeviceVM::sos(int level)
             Platform::requestPermission(Platform::Permission::Phone);
         }
         if (Platform::hasPermission(Platform::Permission::Sms)) {
-            smsed = Platform::sendSms(
-                phone, QStringLiteral("【颐伴】%1 刚刚按下了紧急呼救，请立刻联系。").arg(name));
+            // 语音触发的呼救，短信要写清是"听到"，别让家属以为老人自己按了（审计 B-10）
+            const QString text = fromVoice
+                    ? QStringLiteral("【颐伴】手机听到 %1 喊「%2」，请立刻联系确认。")
+                              .arg(name, m_voiceSosWord)
+                    : QStringLiteral("【颐伴】%1 刚刚按下了紧急呼救，请立刻联系。").arg(name);
+            smsed = Platform::sendSms(phone, text);
         } else {
             Platform::requestPermission(Platform::Permission::Sms);
         }
+    }
+
+    if (fromVoice && (dialed || smsed)) {
+        // 只有**语音来源**且真的拨出/发了短信才进入 60 秒冷却（审计第二轮 P1-4：
+        // 按一次呼救键不该屏蔽之后 60 秒的真实语音呼救）
+        m_lastVoiceSosDelivered = true;
     }
 
     if (!dialed && !smsed) {

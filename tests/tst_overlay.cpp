@@ -1,6 +1,7 @@
 #include "app_core.h"
 #include "app_settings.h"
 #include "assistant_vm.h"
+#include "voice_vm.h"
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -121,6 +122,43 @@ private slots:
         click(snooze);
         QTRY_COMPARE(core->activeOccurrenceId(), 0);
         QVERIFY(!reminder->isVisible());
+    }
+    // 喊"救命救命"：危机问句还在时也要看得见倒计时、能取消；没联系人时走 120。
+    void voiceSos_data() {
+        QTest::addColumn<QString>("phone");
+        QTest::addColumn<bool>("askedFirst");
+        QTest::newRow("contact") << QString("13800000000") << false;
+        QTest::newRow("contact, crisis asked") << QString("13800000000") << true;
+        QTest::newRow("no contact") << QString() << false;
+        QTest::newRow("no contact, crisis asked") << QString() << true;
+    }
+    void voiceSos() {
+        QFETCH(QString, phone);
+        QFETCH(bool, askedFirst);
+        core->setProfile("王奶奶", "小王", phone);
+        auto *assistant = engine.singletonInstance<AssistantVM *>("SmartGlasses", "AssistantVM");
+        auto *call = window->findChild<QQuickItem *>("callScreen");
+        auto *crisis = window->findChild<QQuickItem *>("crisisConfirm");
+        QVERIFY(assistant && call && crisis);
+        if (askedFirst) {
+            assistant->ask("摔倒了，起不来");
+            QTRY_VERIFY(crisis->isVisible());
+        }
+        QSignalSpy spoken(VoiceVM::instance(), &VoiceVM::speechRequested);
+        emit VoiceVM::instance()->sosWordHeard("救命救命");
+        QTRY_VERIFY(call->isVisible());
+        QCOMPARE(call->property("emergency").toBool(), phone.isEmpty());
+        QVERIFY(!spoken.isEmpty());
+        QCOMPARE(spoken.last().at(0).toString().contains("120"), phone.isEmpty());
+        QVERIFY(!crisis->isVisible());
+        QVERIFY(!assistant->crisisPending());
+        auto *cancel = button(call, "取消呼救");
+        QVERIFY(cancel);
+        QTRY_VERIFY(cancel->isVisible() && cancel->width() > 0);
+        QTest::qWait(450); // 上一行刚点过同一个按钮，等过 AppButton 的 400ms 去抖
+        click(cancel);
+        QTRY_VERIFY(!call->isVisible());
+        QVERIFY(!crisis->isVisible());
     }
 };
 

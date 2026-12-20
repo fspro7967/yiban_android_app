@@ -926,6 +926,15 @@ void AssistantVM::cancelCrisis()
     resolveCrisis(-1); // 按钮直接取消，不过文字判断（R-4）
 }
 
+void AssistantVM::endCrisisForSos()
+{
+    if (!m_crisisPending)
+        return;
+    setCrisisPending(false); // 同时停掉重问/自动呼救的计时
+    AppCore::instance()->logOperation(
+        QStringLiteral("呼救"), QStringLiteral("等回答时又喊了呼救词，直接") + crisisNextStep());
+}
+
 void AssistantVM::reaskCrisis()
 {
     // 重问时把问句再说一遍（QML 的大字确认层据此刷新），并重置计时。

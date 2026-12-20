@@ -1,7 +1,8 @@
 # 语音链路原型（AG2 · S4 唤醒+识别 / S5 播报）
 
 > 一句话：**先在电脑上把「叫醒 → 听懂 → 说出来」跑通**，再把这三段搬进 `src/vm/voice_vm.*`。
-> 全部本地推理，声音不出设备——这是 S4「全天候监听」的硬要求。
+> 这三个脚本都是本地推理，声音不出设备（App 里真正用的整句识别是系统语音服务，
+> 见 `docs/语音唤醒词_S4_设计.md`）。
 
 ## 为什么先有 Python 原型
 
@@ -78,7 +79,8 @@ python selftest.py
 | 唤醒词 | kws-zipformer-wenetspeech-3.3M (mobile) | 15 MB | sherpa-onnx `kws-models` release |
 
 原型用的模型**都不进 git**，这里只放 `download_models.py`。
-例外：App 端要打包的 KWS 模型（约 4.7 MB）由 PR #18 放进 `android/assets/models/`。
+例外：App 端要打包的 KWS 模型（约 4.7 MB）由 PR #18 放进 `android/assets/models/`；
+识别/合成模型在 App 里用的是别的实现（`SpeechSynthesizer` / 系统语音识别），不经过本目录。
 
 ## ⚠️ 打包进 APK 是个必须现在决定的问题
 
