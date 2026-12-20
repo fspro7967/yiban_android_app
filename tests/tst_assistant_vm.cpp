@@ -77,6 +77,12 @@ private slots:
     void sleepAndActivityRecorded();
     void doneNeedsConfirm();
     void doneAsksWhichOne();
+    void doneChoiceAfterExternalConfirm_data();
+    void doneChoiceAfterExternalConfirm();
+    void doneChangedBeforeWrite();
+    void doneChoiceAfterEdit();
+    void doneContextChanges();
+    void doneDuringEscalation();
     void doneNotGuessed();
     void localWorksWhileModelBusy();
     void localNotInModelMemory();
@@ -982,6 +988,113 @@ void TestAssistantVm::doneAsksWhichOne()
     vm.ask(QStringLiteral("我喝了杯水"));
     QCOMPARE(vm.pendingPlan().value(QStringLiteral("action")).toString(), QStringLiteral("water"));
     QVERIFY(vm.m_doneChoices.isEmpty());
+}
+
+void TestAssistantVm::doneChoiceAfterExternalConfirm_data()
+{
+    QTest::addColumn<QString>("answer");
+    QTest::addColumn<bool>("chooseSecond");
+    QTest::newRow("first") << QStringLiteral("第一条") << false;
+    QTest::newRow("second") << QStringLiteral("第二个") << true;
+    QTest::newRow("name") << QStringLiteral("降压药") << false;
+    QTest::newRow("numeric") << QStringLiteral("第2条") << true;
+    QTest::newRow("invalid") << QStringLiteral("第三条") << false;
+}
+
+void TestAssistantVm::doneChoiceAfterExternalConfirm()
+{
+    freshAt(8, 15);
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("08:00"));
+    addDaily(QStringLiteral("吃钙片"), QStringLiteral("08:10"));
+    auto *core = AppCore::instance();
+    AssistantVM vm;
+    QSignalSpy cancelled(&vm, &AssistantVM::planCancelled);
+    const auto rows = core->occurrencesToday();
+    QCOMPARE(rows.size(), 2);
+    vm.ask(QStringLiteral("药吃过了"));
+    QVERIFY(core->confirm(rows.first().toMap().value("occurrenceId").toLongLong()));
+    QFETCH(QString, answer);
+    QFETCH(bool, chooseSecond);
+    vm.ask(answer);
+    QCOMPARE(vm.sentRequestCount(), 0);
+    QCOMPARE(vm.confirmPending(), chooseSecond);
+    QCOMPARE(cancelled.count(), chooseSecond ? 0 : 1);
+    if (chooseSecond)
+        QCOMPARE(vm.pendingPlan().value("occurrenceId"), rows.last().toMap().value("occurrenceId"));
+    vm.confirmPlan();
+    QCOMPARE(stateOf(QStringLiteral("吃钙片")) == QStringLiteral("confirmed"), chooseSecond);
+}
+
+void TestAssistantVm::doneChangedBeforeWrite()
+{
+    freshAt(8, 15);
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("08:00"));
+    auto *core = AppCore::instance();
+    AssistantVM vm;
+    QSignalSpy cancelled(&vm, &AssistantVM::planCancelled);
+    vm.ask(QStringLiteral("药吃过了"));
+    QVERIFY(vm.confirmPending());
+    const auto plan = core->occurrencesToday().first().toMap().value("planId").toLongLong();
+    QVERIFY(core->updatePlan(plan, {{"title", "吃钙片"}}));
+    vm.ask(QStringLiteral("对"));
+    QCOMPARE(cancelled.count(), 1);
+    QVERIFY(stateOf(QStringLiteral("吃钙片")) != QStringLiteral("confirmed"));
+    QCOMPARE(vm.sentRequestCount(), 0);
+}
+
+void TestAssistantVm::doneChoiceAfterEdit()
+{
+    freshAt(8, 15);
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("08:00"));
+    addDaily(QStringLiteral("吃钙片"), QStringLiteral("08:10"));
+    auto *core = AppCore::instance();
+    AssistantVM vm;
+    vm.ask(QStringLiteral("药吃过了"));
+    const auto plan = core->occurrencesToday().first().toMap().value("planId").toLongLong();
+    QVERIFY(core->updatePlan(plan, {{"dose", "两片"}}));
+    vm.ask(QStringLiteral("第一条"));
+    QVERIFY(!vm.confirmPending());
+    QCOMPARE(vm.sentRequestCount(), 0);
+}
+
+void TestAssistantVm::doneContextChanges()
+{
+    freshAt(8, 15);
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("08:00"));
+    addDaily(QStringLiteral("吃钙片"), QStringLiteral("08:10"));
+    AssistantVM vm;
+    vm.ask(QStringLiteral("药吃过了"));
+    QCOMPARE(vm.m_doneChoices.size(), 2);
+    vm.proposePlan(QStringLiteral("明天早上八点提醒我喝水"));
+    QVERIFY(vm.confirmPending());
+    QVERIFY(vm.m_doneChoices.isEmpty());
+    vm.cancelPlan();
+
+    vm.ask(QStringLiteral("药吃过了"));
+    vm.ask(QStringLiteral("第一条"));
+    QVERIFY(vm.confirmPending());
+    auto *core = AppCore::instance();
+    core->setDemoMode(true);
+    core->setDemoMode(false);
+    QVERIFY(!vm.confirmPending());
+    vm.confirmPlan();
+    QVERIFY(stateOf(QStringLiteral("吃降压药")) != QStringLiteral("confirmed"));
+    QCOMPARE(vm.sentRequestCount(), 0);
+}
+
+void TestAssistantVm::doneDuringEscalation()
+{
+    freshAt(8);
+    addDaily(QStringLiteral("吃降压药"), QStringLiteral("08:00"));
+    auto *core = AppCore::instance();
+    core->setAutoReminders(true);
+    core->tickForTests();
+    AssistantVM vm;
+    vm.ask(QStringLiteral("药吃过了"));
+    QVERIFY(vm.confirmPending());
+    QVERIFY(core->escalate(core->activeOccurrenceId()));
+    vm.ask(QStringLiteral("对"));
+    QCOMPARE(stateOf(QStringLiteral("吃降压药")), QStringLiteral("confirmed"));
 }
 
 void TestAssistantVm::doneNotGuessed()
