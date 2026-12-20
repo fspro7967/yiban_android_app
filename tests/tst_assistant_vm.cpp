@@ -41,6 +41,16 @@ private slots:
     void r3CrisisAnswer();               // 求救别当拒绝、拒绝别当同意、闲话重问
     void r3CrisisTimeoutReaskThenAuto();
     void r4CrisisButtonsDirect();        // 按钮不经过文字判断
+
+    // 7e95446 复核后补的四处
+    void crisisRefusalVariants_data();
+    void crisisRefusalVariants();        // 各种拒绝说法：取消，不能变成呼救
+    void crisisNotRefusal_data();
+    void crisisNotRefusal();             // 含"不/别/没"但不是拒绝：呼救或重问，不能取消
+    void crisisLogWithoutCaregiver();    // 没联系人时日志如实写 120
+    void confirmUnrelatedReasks();       // 听不懂：把确认问句再问一遍并重新计时
+    void confirmParticles_data();
+    void confirmParticles();             // "好呀/好嘛/行呗"算同意，"是嘛"不算
 };
 
 void TestAssistantVm::initTestCase()
@@ -372,6 +382,146 @@ void TestAssistantVm::r4CrisisButtonsDirect()
     vm2->cancelCrisis();
     QCOMPARE(cancelled2.count(), 1);
     QVERIFY(!vm2->crisisPending());
+}
+
+// ---- 7e95446 复核后补的四处 ----
+
+void TestAssistantVm::crisisRefusalVariants_data()
+{
+    QTest::addColumn<QString>("answer");
+    QTest::newRow("不用帮我叫人") << QStringLiteral("不用帮我叫人");
+    QTest::newRow("不用你帮我打电话") << QStringLiteral("不用你帮我打电话");
+    QTest::newRow("别帮我联系女儿") << QStringLiteral("别帮我联系女儿");
+    QTest::newRow("别打电话") << QStringLiteral("别打电话");
+    QTest::newRow("别打电话给我女儿") << QStringLiteral("别打电话给我女儿");
+    QTest::newRow("不用打120") << QStringLiteral("不用打120");
+    QTest::newRow("不要叫救护车") << QStringLiteral("不要叫救护车");
+    QTest::newRow("先别打") << QStringLiteral("先别打");
+    QTest::newRow("不用来人") << QStringLiteral("不用来人");
+    QTest::newRow("没事，好多了") << QStringLiteral("没事，好多了");
+    QTest::newRow("我没事") << QStringLiteral("我没事");
+    QTest::newRow("没事没事，你别打了") << QStringLiteral("没事没事，你别打了");
+    QTest::newRow("不用了，谢谢") << QStringLiteral("不用了，谢谢");
+    QTest::newRow("不用呀") << QStringLiteral("不用呀");
+    QTest::newRow("不疼了，不用叫") << QStringLiteral("不疼了，不用叫");
+}
+
+void TestAssistantVm::crisisRefusalVariants()
+{
+    QFETCH(QString, answer);
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy confirmed(vm, &AssistantVM::crisisConfirmed);
+    QSignalSpy cancelled(vm, &AssistantVM::crisisCancelled);
+
+    vm->ask(QStringLiteral("我摔倒了"));
+    vm->ask(answer);
+
+    QCOMPARE(confirmed.count(), 0);
+    QCOMPARE(cancelled.count(), 1);
+    QVERIFY(!vm->crisisPending());
+    QVERIFY(!vm->m_crisisTimer->isActive()); // 不能稍后又自动呼救
+    QCOMPARE(vm->sentRequestCount(), 0);
+}
+
+void TestAssistantVm::crisisNotRefusal_data()
+{
+    QTest::addColumn<QString>("answer");
+    QTest::addColumn<int>("expectConfirmed"); // 1 进呼救，0 重问
+    QTest::newRow("别打电话了，快来人") << QStringLiteral("别打电话了，快来人") << 1;
+    QTest::newRow("不用打120，快叫我女儿") << QStringLiteral("不用打120，快叫我女儿") << 1;
+    QTest::newRow("我没力气，帮我叫人") << QStringLiteral("我没力气，帮我叫人") << 1;
+    QTest::newRow("我不行了") << QStringLiteral("我不行了") << 1;
+    QTest::newRow("别不管我") << QStringLiteral("别不管我") << 0;
+    QTest::newRow("不是没事") << QStringLiteral("不是没事") << 0;
+    QTest::newRow("没事吗") << QStringLiteral("没事吗") << 0;
+    QTest::newRow("不叫不行") << QStringLiteral("不叫不行") << 0;
+    QTest::newRow("没让你帮我叫人") << QStringLiteral("没让你帮我叫人") << 0;
+    QTest::newRow("别打电话，我就是有点头疼") << QStringLiteral("别打电话，我就是有点头疼") << 0;
+}
+
+void TestAssistantVm::crisisNotRefusal()
+{
+    QFETCH(QString, answer);
+    QFETCH(int, expectConfirmed);
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy detected(vm, &AssistantVM::crisisDetected);
+    QSignalSpy confirmed(vm, &AssistantVM::crisisConfirmed);
+    QSignalSpy cancelled(vm, &AssistantVM::crisisCancelled);
+
+    vm->ask(QStringLiteral("我摔倒了"));
+    vm->ask(answer);
+
+    QCOMPARE(cancelled.count(), 0);
+    QCOMPARE(confirmed.count(), expectConfirmed);
+    QCOMPARE(detected.count(), expectConfirmed ? 1 : 2);
+    QCOMPARE(vm->crisisPending(), expectConfirmed == 0);
+}
+
+void TestAssistantVm::crisisLogWithoutCaregiver()
+{
+    AppCore *core = AppCore::instance();
+    core->resetStorage();
+    const auto latest = [core] {
+        return core->operationLog().first().toMap().value(QStringLiteral("text")).toString();
+    };
+    core->setProfile(QStringLiteral("测试"), QString(), QString());
+    AssistantVM *vm = new AssistantVM(this);
+    vm->ask(QStringLiteral("我摔倒了"));
+    vm->confirmCrisis();
+    QVERIFY2(latest().contains(QStringLiteral("120")), qPrintable(latest()));
+    QVERIFY2(!latest().contains(QStringLiteral("SOS")), qPrintable(latest()));
+
+    // 两次没人答、自动进倒计时的那条也一样。
+    vm->ask(QStringLiteral("我摔倒了"));
+    vm->onCrisisTimeout();
+    vm->onCrisisTimeout();
+    QVERIFY2(latest().contains(QStringLiteral("120")), qPrintable(latest()));
+    QVERIFY2(latest().contains(QStringLiteral("无人回答")), qPrintable(latest()));
+    core->resetStorage();
+}
+
+void TestAssistantVm::confirmUnrelatedReasks()
+{
+    AppCore::instance()->resetStorage();
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy proposed(vm, &AssistantVM::planProposed);
+    QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+
+    vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
+    QCOMPARE(proposed.count(), 1);
+    vm->m_confirmTimer->stop(); // 停表后再答，才能看出重问时有没有重新计时
+    vm->ask(QStringLiteral("我女儿是谁"));
+
+    QCOMPARE(proposed.count(), 2);
+    QCOMPARE(proposed.at(1).at(0), proposed.at(0).at(0));
+    QVERIFY(vm->m_confirmTimer->isActive());
+    QVERIFY(vm->confirmPending());
+    QCOMPARE(cancelled.count(), 0);
+}
+
+void TestAssistantVm::confirmParticles_data()
+{
+    QTest::addColumn<QString>("answer");
+    QTest::addColumn<bool>("created");
+    QTest::newRow("好呀") << QStringLiteral("好呀") << true;
+    QTest::newRow("好嘛") << QStringLiteral("好嘛") << true;
+    QTest::newRow("行呗") << QStringLiteral("行呗") << true;
+    QTest::newRow("对的") << QStringLiteral("对的") << true;
+    QTest::newRow("是嘛") << QStringLiteral("是嘛") << false;
+    QTest::newRow("是嘛？") << QStringLiteral("是嘛？") << false;
+}
+
+void TestAssistantVm::confirmParticles()
+{
+    QFETCH(QString, answer);
+    QFETCH(bool, created);
+    AppCore::instance()->resetStorage();
+    AssistantVM *vm = new AssistantVM(this);
+    const int before = AppCore::instance()->plans().size();
+
+    vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
+    vm->ask(answer);
+    QCOMPARE(AppCore::instance()->plans().size(), before + (created ? 1 : 0));
 }
 
 QTEST_MAIN(TestAssistantVm)

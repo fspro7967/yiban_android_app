@@ -6,6 +6,7 @@
 #include "plan_intent.h"
 #include "care_phrase_pack.h"
 
+#include <QRegularExpression>
 #include <QCoreApplication>
 #include <QQmlEngine>
 #include <QTimer>
@@ -25,68 +26,78 @@ bool isHttpUrl(const QString &text)
 // "不行"含"行"、"疼死我了"含"死"、"今天天气好不好"含"好"，子串判断全错。
 QString cleanVerdict(const QString &text)
 {
-    QString s = text.trimmed();
-    // 标点（中英文）
-    static const QList<QChar> punct { QChar(QChar::Space), QLatin1Char(' '), QLatin1Char(','),
-        QLatin1Char(','), QLatin1Char('.'), QChar(0xFF0C), QChar(0x3002), QChar(0xFF01),
-        QChar(0xFF1F), QChar(0xFF1A), QLatin1Char('!'), QLatin1Char('?') };
-    for (const QChar &ch : punct)
-        s.remove(ch);
-    // 句末语气词：啊/呀/呢/吧/嘛/哦/啦/呗，只剥尾部的
-    while (!s.isEmpty()) {
-        const QChar last = s.at(s.size() - 1);
-        if (last == QChar(0x554A) || last == QChar(0x544A) || last == QChar(0x5462)
-            || last == QChar(0x5427) || last == QChar(0x55B1) || last == QChar(0x54E6)
-            || last == QChar(0x5566) || last == QChar(0x5450)) // 啊呀呢吧嘛哦啦呗
-            s.chop(1);
-        else
-            break;
-    }
+    QString s = text;
+    static const QRegularExpression punct(QStringLiteral("[\\s\\p{P}]+"),
+                                          QRegularExpression::UseUnicodePropertiesOption);
+    s.remove(punct);
+    // 只剥句末的语气词
+    static const QRegularExpression particles(QStringLiteral("[啊呀呢吧嘛哦啦呗]+$"));
+    s.remove(particles);
     return s;
 }
 
 // 危机二次确认的回答判断（评审 R-3）。
 // 返回 1=进呼救，-1=明确拒绝取消，0=听不懂（重问一次，不猜）。
-// 只有明确拒绝才取消；明确同意或再次求救进呼救；其余一律重问，绝不把
-// "疼死我了""快点""今天天气好不好"当成拒绝。
+// 做法：先摘掉"不用帮我叫人""别打120"这类拒绝短语，再看剩下的话：
+//   还有求救 → 进呼救（"别打电话了，快来人"）；
+//   只剩"我/了/谢谢"这类虚词 → 拒绝；
+//   还有别的内容 → 重问（"不是没事""不叫不行"）。
+// 必须先摘再判：否则"不用帮我叫人"会命中"帮我叫"，"不用打120"会命中危机词"打120"。
 int crisisVerdict(const QString &answer)
 {
     const QString s = cleanVerdict(answer);
-    // 明确拒绝：整句等于这些词才算（"不用了""别打了"也算）。
-    static const QStringList no {
-        QStringLiteral("不用"), QStringLiteral("不用了"), QStringLiteral("不要"),
-        QStringLiteral("不用叫"), QStringLiteral("不需要"), QStringLiteral("不必"),
-        QStringLiteral("别打"), QStringLiteral("别打了"), QStringLiteral("别叫"),
-        QStringLiteral("算了"), QStringLiteral("没有"), QStringLiteral("没事"),
-        QStringLiteral("没事了"), QStringLiteral("不用叫了")
-    };
-    if (no.contains(s))
+
+    // "没有"单说是拒绝，但"没有人""没有力气"是求救，所以只认整句。
+    if (s == QStringLiteral("没有"))
         return -1;
-    // 明确同意：整句等于这些词，或短语里有清楚的"叫/打/联系"动作。
+
+    static const QRegularExpression refusal(QStringLiteral(
+        "(?:不用|不要|不必|不需要|用不着|别|甭|不)再?(?:麻烦)?(?:你|您)?(?:帮我|给我)?"
+        "(?:叫|打|联系|通知|喊|找|来)"
+        "|不用|不要|不必|不需要|用不着|算了"
+        "|没什么事|没啥事|没大事|没事|不要紧|没关系|好多了|好些了|不疼了|不难受了|缓过来了"));
+    QString rest = s;
+    rest.replace(refusal, QStringLiteral(" ")); // 留空格，免得前后两段拼出新词
+    const bool refused = rest != s;
+
+    // 明确同意：整句等于这些词才算。
     static const QStringList yes {
         QStringLiteral("要"), QStringLiteral("好"), QStringLiteral("好的"),
         QStringLiteral("是"), QStringLiteral("是的"), QStringLiteral("嗯"),
         QStringLiteral("对"), QStringLiteral("行"), QStringLiteral("可以"),
-        QStringLiteral("叫"), QStringLiteral("叫吧"), QStringLiteral("打"),
-        QStringLiteral("打吧"), QStringLiteral("联系"), QStringLiteral("帮我叫"),
-        QStringLiteral("通知我女儿"), QStringLiteral("通知家人"), QStringLiteral("快来")
+        QStringLiteral("叫"), QStringLiteral("打"), QStringLiteral("联系"),
+        QStringLiteral("通知我女儿"), QStringLiteral("通知家人")
     };
     if (yes.contains(s))
         return 1;
-    // 再次求救："快点""家里没人快来""要，没力气说话了"等带紧迫/求救语义的，
-    // 不是拒绝，按同意处理（评审 R-3 表里的误判全部要翻过来）。
+
+    // 再次求救：带紧迫/求救语义的，即使同一句里有拒绝也进呼救。
     static const QStringList urgent {
-        QStringLiteral("快点"), QStringLiteral("快叫"), QStringLiteral("快来"), QStringLiteral("救命"),
-        QStringLiteral("来人"), QStringLiteral("没人"), QStringLiteral("没力气"),
-        QStringLiteral("没有力气"), QStringLiteral("没有人"),
-        QStringLiteral("动不了"), QStringLiteral("疼死"), QStringLiteral("难受到了"),
-        QStringLiteral("帮我叫"), QStringLiteral("帮我打"), QStringLiteral("帮我联系")
+        QStringLiteral("快点"), QStringLiteral("快叫"), QStringLiteral("快打"),
+        QStringLiteral("快来"), QStringLiteral("救命"), QStringLiteral("来人"),
+        QStringLiteral("没人"), QStringLiteral("没有人"), QStringLiteral("没力气"),
+        QStringLiteral("没有力气"), QStringLiteral("动不了"), QStringLiteral("疼死"),
+        QStringLiteral("不行了")
     };
     for (const QString &word : urgent) {
-        if (s.contains(word))
+        if (rest.contains(word))
             return 1;
     }
-    return 0; // 听不懂：重问，不猜
+
+    if (refused) {
+        static const QRegularExpression filler(QStringLiteral(
+            "电话|一二零|120|救护车|家里人|家人|女儿|闺女|儿子|孩子|老伴|他们|她们|人"
+            "|谢谢|真的|现在|已经|先|给|我|你|您|他|她|了|的|啊|呀|呢|吧|嘛|哦|啦|呗|\\s"));
+        rest.remove(filler);
+        return rest.isEmpty() ? -1 : 0;
+    }
+
+    // 没有拒绝，又说了一遍危机话 = 再次求救。
+    if (CarePhrase::isCrisis(answer))
+        return 1;
+    // "帮我叫人"：前面带否定的（"没让你帮我叫人"）不算，重问。
+    static const QRegularExpression askHelp(QStringLiteral("^[^不别没甭]*帮我(?:叫|打|联系|通知)"));
+    return askHelp.match(s).hasMatch() ? 1 : 0;
 }
 
 // W1-5 建计划确认（评审 R-2）：只认整句精确匹配。
@@ -116,17 +127,29 @@ int confirmVerdict(const QString &text)
         if (s.contains(ch))
             return -1;
     }
+    // "是嘛"是疑问，不是同意；语气词已被剥掉，只能回头看原话。
+    if (s == QStringLiteral("是") && text.contains(QStringLiteral("是嘛")))
+        return 0;
     // 肯定只认整句。
     static const QStringList yes {
-        QStringLiteral("对"), QStringLiteral("好"), QStringLiteral("好的"),
-        QStringLiteral("是"), QStringLiteral("是的"), QStringLiteral("嗯"),
-        QStringLiteral("行"), QStringLiteral("可以"), QStringLiteral("确认"),
+        QStringLiteral("对"), QStringLiteral("对的"), QStringLiteral("好"),
+        QStringLiteral("好的"), QStringLiteral("是"), QStringLiteral("是的"),
+        QStringLiteral("嗯"), QStringLiteral("行"), QStringLiteral("可以"),
+        QStringLiteral("确认"),
         QStringLiteral("创建"), QStringLiteral("就这个"), QStringLiteral("确定"),
         QStringLiteral("ok"), QStringLiteral("OK")
     };
     if (yes.contains(s))
         return 1;
     return 0; // 其他情况再问一遍，不要猜（"我女儿是谁""应该是晚上八点"）
+}
+
+// 日志如实写接下来做什么：没有联系人时走的是 120，不是通知家人（评审 R-4）。
+QString crisisNextStep()
+{
+    return AppCore::instance()->caregiverPhone().isEmpty()
+        ? QStringLiteral("没有紧急联系人，进入拨打 120 倒计时")
+        : QStringLiteral("进入 SOS 倒计时");
 }
 
 } // namespace
@@ -295,9 +318,12 @@ void AssistantVM::handleConfirmAnswer(const QString &answer)
         confirmPlan();
     } else if (verdict < 0) {
         cancelPlan();
+    } else {
+        // 听不懂：既不确认也不取消，把问句再问一遍并重新计时（评审 R-2）。
+        // 这一句绝不发给大模型（评审 B-6：等确认时下一句先给确认流程）。
+        m_confirmTimer->start();
+        emit planProposed(m_pendingPlan.value(QStringLiteral("confirmText")).toString());
     }
-    // verdict == 0（无关话）：既不确认也不取消，保留提案等下一句 / 等超时。
-    // 这一句绝不发给大模型（评审 B-6：等确认时下一句先给确认流程）。
 }
 
 void AssistantVM::onConfirmTimeout()
@@ -402,13 +428,16 @@ void AssistantVM::ask(const QString &text)
     // 不能因为"正在确认/请稍等"而漏掉呼救（R-1 实测：等确认时说"胸口疼"没反应、
     // 说"我胸口好疼"因含"好"被建成计划）。命中不发第三方模型（ADR-0001），
     // 也**不写进记忆**（否则下一轮会随系统提示把危机原话再发给模型）。
+    //
+    // 唯一例外是正在等"要不要叫家人/打 120"的回答：这时先过 crisisVerdict()。
+    // "不用打120""不要叫救护车"本身含危机词，直接判危机会把拒绝变成呼救；
+    // 再次求救（"疼死我了"）由 crisisVerdict() 判成进呼救。
+    // 排在忙判断之前——模型还在思考时回答"要"不能被 ai_busy 挡掉。
+    if (m_crisisPending) {
+        handleCrisisAnswer(question);
+        return;
+    }
     if (CarePhrase::isCrisis(question)) {
-        // 等危机回答时又出现危机话（"疼死我了""家里没人，快来"）= 再次求救，
-        // 直接进呼救，不再重复问一遍（R-3：明确同意或再次求救就进呼救）。
-        if (m_crisisPending) {
-            resolveCrisis(1);
-            return;
-        }
         // 命中时先取消当前建计划提案，避免危机话被当成"对/好"写库（R-1）。
         if (m_confirmPending)
             cancelPlan();
@@ -427,13 +456,6 @@ void AssistantVM::ask(const QString &text)
     // W1-5 等确认时，下一句交给确认流程判断（否定优先），绝不发给大模型。
     if (m_confirmPending) {
         handleConfirmAnswer(question);
-        return;
-    }
-
-    // W2-1 危机二次确认：上一句命中危机、正在等老人回答"要不要叫家人"。
-    // 排在忙判断之前——模型还在思考时回答"要"不能被 ai_busy 挡掉。
-    if (m_crisisPending) {
-        handleCrisisAnswer(question);
         return;
     }
 
@@ -463,7 +485,7 @@ void AssistantVM::resolveCrisis(int verdict)
         setCrisisPending(false);
         m_crisisTimer->stop();
         AppCore::instance()->logOperation(
-            QStringLiteral("呼救"), QStringLiteral("老人确认呼救，进入 SOS 流程"));
+            QStringLiteral("呼救"), QStringLiteral("老人确认呼救，") + crisisNextStep());
         emit crisisConfirmed();
     } else if (verdict < 0) {
         // 只有明确拒绝（不用/不要/别打/没事）才取消。
@@ -515,7 +537,7 @@ void AssistantVM::onCrisisTimeout()
     // 仍允许老人说"不用/没事"取消（Main.qml 的 CallScreen 倒计时可取消）。
     setCrisisPending(false);
     AppCore::instance()->logOperation(
-        QStringLiteral("呼救"), QStringLiteral("两次询问无人回答，按预设自动进入 SOS 倒计时"));
+        QStringLiteral("呼救"), QStringLiteral("两次询问无人回答，") + crisisNextStep());
     emit crisisConfirmed();
 }
 

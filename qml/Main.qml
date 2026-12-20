@@ -83,6 +83,14 @@ ApplicationWindow {
         callScreen.start()
     }
 
+    // 危机问答确认后的呼救：有联系人通知家人；没有时问的就是"要不要打 120"，必须接上（R-4）。
+    function startCrisisSos() {
+        if (ProfileVM.caregiverPhone.length > 0)
+            startSos()
+        else if (!callScreen.active)
+            callScreen.startEmergency()
+    }
+
     function stopSos() {
         if (callScreen.active)
             callScreen.cancel()
@@ -373,14 +381,14 @@ ApplicationWindow {
         // W2-1/R-4：危机话在 AssistantVM 里本地拦下，不发大模型。
         // 命中后大字显示问句（全局确认层）+ 播报，不自动拨号——
         // 误报最多多问一句，不会误拨。老人点"叫家人/打120"或回答"要"→
-        // crisisConfirmed 才进 startSos；点"不用"或回答"不用"→ crisisCancelled。
+        // crisisConfirmed 才进 startCrisisSos；点"不用"或回答"不用"→ crisisCancelled。
         function onCrisisDetected(text, reply) {
             crisisConfirm.show(reply)
             DeviceVM.speak(reply, "sos")
         }
         function onCrisisConfirmed() {
             crisisConfirm.hide()
-            window.startSos()
+            window.startCrisisSos()
         }
         function onCrisisCancelled() {
             crisisConfirm.hide()

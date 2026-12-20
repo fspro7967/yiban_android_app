@@ -4,6 +4,8 @@ import QtQuick
 import QtQuick.Layouts
 
 // 紧急呼救确认页：5 秒倒计时，期间可取消；倒计时结束显示“已通知家人”。
+// 没有紧急联系人时走 startEmergency()：倒计时结束打开系统拨号界面并填好 120，
+// 最后一下由老人自己按。App 不直接拨 120——两次没人答也会走到这里，可能是误报。
 Item {
     id: screen
 
@@ -11,6 +13,8 @@ Item {
     property bool active: false
     property int secondsLeft: 5
     property bool sent: false
+    property bool emergency: false   // true = 打 120，false = 通知家人
+    property bool dialerOpened: false
 
     readonly property string caregiverLabel: ProfileVM.caregiverName.length > 0 ? ProfileVM.caregiverName : "家人"
 
@@ -21,11 +25,27 @@ Item {
     signal closed()
 
     function start() {
+        begin(false, "正在通知家人")
+    }
+
+    function startEmergency() {
+        begin(true, "正在准备拨打 120")
+    }
+
+    function begin(isEmergency, spoken) {
+        emergency = isEmergency
+        dialerOpened = false
         secondsLeft = 5
         sent = false
         active = true
         countdown.restart()
-        DeviceVM.speak("正在通知家人", "sos")
+        DeviceVM.speak(spoken, "sos")
+    }
+
+    function openEmergencyDialer() {
+        dialerOpened = Qt.openUrlExternally("tel:120")
+        LogVM.note("呼救", dialerOpened ? "已打开 120 拨号界面" : "没能打开拨号界面，已提示手动拨打 120")
+        DeviceVM.speak(dialerOpened ? "请按一下拨号键，拨打 120" : "没能打开拨号，请手动拨打 120", "sos")
     }
 
     function cancel() {
@@ -53,6 +73,10 @@ Item {
                 screen.secondsLeft = 0
                 screen.sent = true
                 screen.countdown.stop()
+                if (screen.emergency) {
+                    screen.openEmergencyDialer()
+                    return
+                }
                 DeviceVM.sos(1)
                 Notify.info("已通知 " + screen.caregiverLabel)
             }
@@ -89,7 +113,10 @@ Item {
             role: "hero"
             color: "#FFFFFF"
             horizontalAlignment: Text.AlignHCenter
-            text: screen.sent ? "呼救已发出" : "正在通知家人"
+            wrapMode: Text.WordWrap
+            text: screen.emergency
+                ? (screen.sent ? "请拨打 120" : "准备拨打 120")
+                : (screen.sent ? "呼救已发出" : "正在通知家人")
         }
 
         AppText {
@@ -108,9 +135,12 @@ Item {
             role: "heading"
             color: "#FFFFFF"
             horizontalAlignment: Text.AlignHCenter
-            text: screen.sent
-                ? "已通知 " + screen.caregiverLabel
-                : screen.secondsLeft + " 秒后通知家人"
+            wrapMode: Text.WordWrap
+            text: screen.emergency
+                ? (!screen.sent ? screen.secondsLeft + " 秒后打开拨号"
+                    : screen.dialerOpened ? "在拨号界面按一下拨号键" : "没能打开拨号，请手动拨打")
+                : (screen.sent ? "已通知 " + screen.caregiverLabel
+                    : screen.secondsLeft + " 秒后通知家人")
         }
 
         AppText {
@@ -119,7 +149,9 @@ Item {
             role: "body"
             color: "#FFE3C4"
             horizontalAlignment: Text.AlignHCenter
-            text: screen.sent
+            text: screen.sent && screen.emergency
+                ? "还没有设置紧急联系人，之后请到设置里填写"
+                : screen.sent
                 ? (ProfileVM.caregiverPhone.length > 0
                     ? "电话 " + ProfileVM.caregiverPhone + "，请保持手机畅通"
                     : "还没有设置紧急联系人，请先到设置里填写")
@@ -128,6 +160,17 @@ Item {
         }
 
         Item { Layout.fillHeight: true }
+
+        AppButton {
+            objectName: "redialEmergency"
+            Layout.fillWidth: true
+            Layout.preferredHeight: screen.theme.reminderConfirm
+            visible: screen.emergency && screen.sent
+            theme: screen.theme
+            text: "再次打开 120 拨号"
+            kind: "light"
+            onClicked: screen.openEmergencyDialer()
+        }
 
         AppButton {
             Layout.fillWidth: true
