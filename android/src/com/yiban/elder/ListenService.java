@@ -34,6 +34,8 @@ public final class ListenService extends Service {
     private static final String CHANNEL_ID = "listen";
     private static final int NOTIF_ID = 9100;
     private static final String ACTION_STOP = "com.yiban.elder.LISTEN_STOP";
+    // 启动次数：延迟 stop 时用来判断中间是否又启动过（审计第三轮 n06：600ms 内关再开，旧 stop 会停掉新服务）
+    private static volatile long sStartGeneration = 0;
 
     private BroadcastReceiver mStopReceiver;
 
@@ -42,6 +44,7 @@ public final class ListenService extends Service {
             return;
         }
         try {
+            sStartGeneration++;
             Intent i = new Intent(ctx, ListenService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(i);
@@ -61,7 +64,11 @@ public final class ListenService extends Service {
         // 如果 startForegroundService 之后紧接着 stop，部分系统版本会判"起了前台服务却没调
         // startForeground"而崩溃（审计第二轮 P1-8）。延迟 600ms 再停，给 onStartCommand 跑完的机会。
         final Context app = ctx.getApplicationContext();
+        final long generation = sStartGeneration;
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (generation != sStartGeneration) {
+                return;      // 这 600ms 内又启动过：不能把新服务停掉
+            }
             try {
                 app.stopService(new Intent(app, ListenService.class));
             } catch (Throwable ignored) {
