@@ -226,6 +226,12 @@ DeviceVM::DeviceVM(QObject *parent)
                               QJsonDocument(QJsonArray::fromVariantList(dialogs))
                                   .toJson(QJsonDocument::Compact));
     });
+    // 上传成功后如实记一行日志（AG2 的 VoiceVM 在 main 上已无 dialogs()，取 main 侧）。
+    connect(AppCore::instance(), &AppCore::companionUploaded, this, [](const QString &storedAt) {
+        AppCore::instance()->logOperation(
+            QStringLiteral("陪伴记录"),
+            QStringLiteral("已归档到云端（%1），本地保留最近对话").arg(storedAt));
+    });
 
     // 启动后先排一次今天剩下的闹钟（AppCore 的 occurrence 是构造完才有的）
     QTimer::singleShot(1500, this, &DeviceVM::rescheduleAlarms);

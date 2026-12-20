@@ -154,6 +154,10 @@ set(VM_SOURCES
         src/comm/device_link.cpp
         src/comm/voice_intent.h
         src/comm/voice_intent.cpp
+        src/comm/plan_intent.h
+        src/comm/plan_intent.cpp
+        src/voice/care_phrase_pack.h
+        src/voice/care_phrase_pack.cpp
         src/comm/ble_link.h
         src/comm/ble_link.cpp
 )
@@ -275,6 +279,7 @@ target_include_directories(yiban_android_app PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/vm
     ${CMAKE_CURRENT_SOURCE_DIR}/src/comm
     ${CMAKE_CURRENT_SOURCE_DIR}/src/platform
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/voice
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
