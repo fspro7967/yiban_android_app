@@ -76,34 +76,19 @@ Rectangle {
             card.testText = reply
         }
 
-        function onFailed(message) {
+        // 老人听到的是人话（Main 播报 failed）；这里给看护人看技术原因，方便改设置。
+        function onFailureDetail(detail) {
             card.testOk = false
-            card.testText = message
+            card.testText = detail
         }
 
         // 有一处没听准：反问显示 + 播报。不用底部气泡：长句会被截断，还会挡住确认按钮。
         function onPlanClarify(question) {
             card.askText = question
-            DeviceVM.speak(question, "manual")
         }
 
-        // W1-5：提案弹出时大字显示 + 播报"您是说……对吗？"。tag 用 manual，
-        // 夜间安静模式也放行（device_vm 只放行 manual/sos），老人能听见确认问题。
-        function onPlanProposed(reply) {
-            DeviceVM.speak(reply, "manual")
-        }
-
-        // W1-5：确认已写库 / 取消，都播报一句听得懂的话，并提示看护人后台。
-        function onPlanConfirmed(message) {
-            DeviceVM.speak(message, "manual")
-            Notify.info(message)
-        }
-
-        function onPlanCancelled(message) {
-            card.askText = ""
-            DeviceVM.speak(message, "manual")
-            Notify.info(message)
-        }
+        function onPlanProposed(reply) { card.askText = "" }
+        function onPlanCancelled(message) { card.askText = "" }
     }
 
     Column {
@@ -243,7 +228,7 @@ Rectangle {
             width: parent.width
             theme: card.theme
             role: "body"
-            text: "直接打字说话（建提醒、聊天都行）"
+            text: "直接打字说话（建提醒、记喝水、问今天安排、聊天都行）"
         }
 
         // 反问：只差一项时直接在下面回答，否则改好原话重发。
@@ -335,7 +320,7 @@ Rectangle {
                     AppButton {
                         Layout.fillWidth: true
                         theme: card.theme
-                        text: "对，创建"
+                        text: card.pendingPlan.action ? "对，记下" : "对，创建"
                         kind: "primary"
                         // W1-5：写库在 AssistantVM.confirmPlan()，幂等——连点只执行一次。
                         onClicked: AssistantVM.confirmPlan()
@@ -370,7 +355,7 @@ Rectangle {
             theme: card.theme
             role: "label"
             color: card.theme.inkSoft
-            text: "先把上面几项填好并保存，才能试发。"
+            text: "上面几项还没填好：提醒、记录、查安排能用，聊天要填好并保存后才行。"
             wrapMode: Text.WordWrap
         }
 

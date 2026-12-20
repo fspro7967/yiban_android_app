@@ -50,6 +50,12 @@ Result fillDraft(const Result &draft, const QString &answer, const QString &toda
 // QML 侧入口：{ ok, title, dose, note, time, ruleKind, whenText, confirmText, rule }
 QVariantMap toMap(const Result &result, const QString &today = QString());
 
+// "十五""两""30" → 数；认不出返回 -1。
+int numberValue(const QString &token);
+
+// "早上8点""晚上20点30分"：和确认语同一种说法（24 小时制，带时段）。
+QString clockText(int hour, int minute);
+
 // 只判断是否像创建计划，不解析槽位（给路由用）。
 bool looksLikeCreate(const QString &text);
 

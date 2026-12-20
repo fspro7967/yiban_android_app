@@ -134,6 +134,8 @@ set(VM_SOURCES
         src/vm/board_vm.cpp
         src/vm/assistant_vm.h
         src/vm/assistant_vm.cpp
+        src/vm/local_intent.h
+        src/vm/local_intent.cpp
         src/vm/voice_vm.h
         src/vm/voice_vm.cpp
         src/voice/voice_engine.h
