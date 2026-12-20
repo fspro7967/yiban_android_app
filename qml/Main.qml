@@ -261,6 +261,14 @@ ApplicationWindow {
 
     // R-4：危机话命中后的全局大字确认层（"叫家人/打120" vs "不用"）。
     // 按钮直接调 AssistantVM.confirmCrisis()/cancelCrisis()，不经过文字判断。
+    Connections {
+        target: crisisConfirm
+        // 和呼救页一样：关闭后露出提醒页时锁 2 秒，避免连点"不用"把提醒推迟。
+        function onActiveChanged() {
+            if (!crisisConfirm.active)
+                ReminderVM.guardReminderActions()
+        }
+    }
     CrisisConfirm {
         id: crisisConfirm
         objectName: "crisisConfirm"
