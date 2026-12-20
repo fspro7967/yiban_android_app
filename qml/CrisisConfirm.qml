@@ -30,6 +30,9 @@ Item {
         active = false
     }
 
+    // 吃掉背景点击，否则会点到下层首页或提醒页的按钮。
+    MouseArea { anchors.fill: parent }
+
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
