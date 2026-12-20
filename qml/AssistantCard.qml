@@ -40,9 +40,13 @@ Rectangle {
         // W1-5：提案进入确认态（内部发 planProposed 播报），点确认前绝不写库。
         const proposal = AssistantVM.proposePlan(typed)
         if (proposal.ok) {
-            // needsClarify（每周/每月没说哪天）只反问，proposePlan 不会进确认态。
-            if (proposal.needsClarify === true)
-                Notify.info(proposal.clarifyText ? proposal.clarifyText : "请告诉我具体哪天")
+            // needsClarify（有一处没听准）只反问，proposePlan 不会进确认态。
+            if (proposal.needsClarify === true) {
+                // 把原话放回输入框，改几个字就能重发；反问同时念出来。
+                chatInput.text = typed
+                Notify.info(proposal.clarifyText)
+                DeviceVM.speak(proposal.clarifyText, "manual")
+            }
             return
         }
         AssistantVM.ask(typed)

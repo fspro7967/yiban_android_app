@@ -121,7 +121,7 @@ signals:
     // W1-5 建计划确认流程：
     // planProposed — 提案弹出，reply 是"您是说……对吗？"，App 据此大字显示 + 播报。
     // planConfirmed — 老人确认且已写库一次，message 用于播报"已设好……"。
-    // planCancelled — 否定 / 超时 / 无关话主动取消，message 用于播报"好的，那就不改了"。
+    // planCancelled — 否定 / 超时 / 写库失败，message 用于播报"好的，那就不改了"。
     void planProposed(const QString &reply);
     void planConfirmed(const QString &message);
     void planCancelled(const QString &message);

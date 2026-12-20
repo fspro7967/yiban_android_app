@@ -39,6 +39,13 @@ private slots:
     void clarifyWhenWeekdayOrMonthDayMissing();    // 每周/每月没说哪天要反问
     void eveningAndDayAfterTomorrow();             // 今晚/明晚差12小时、大后天
     void dotTimeAndNotMinuteFromDose();            // 8.30 / 八点两片
+    // 四轮（2026-12-20）R-6～R-9：有一个数字/日期/时段没解释清楚就反问。
+    void parsedExactly_data();
+    void parsedExactly();
+    void askInsteadOfGuess_data();
+    void askInsteadOfGuess();
+    void notACreateRequest_data();
+    void notACreateRequest();
     void mockSystemPromptHasNoNotifyPromise();    // 规则3不再承诺通知家人
 };
 
@@ -456,6 +463,192 @@ void TestAg1Assistant::mockSystemPromptHasNoNotifyPromise()
     const QString prompt = sender.systemPrompt();
     QVERIFY(!prompt.contains(QStringLiteral("我这就通知家人")));
     QVERIFY(prompt.contains(QStringLiteral("要不要我帮您叫家人")));
+}
+
+// ---- 四轮 R-6～R-9 ----
+// 基准日 2026-12-16 是周三。
+
+void TestAg1Assistant::parsedExactly_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::addColumn<QString>("time");
+    QTest::addColumn<QString>("rule");
+    QTest::addColumn<QString>("title");
+    QTest::addColumn<QString>("dose");
+    QTest::newRow("早上八点提醒我吃0.25毫克地高辛") << QStringLiteral("早上八点提醒我吃0.25毫克地高辛")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃地高辛") << QStringLiteral("0.25毫克");
+    QTest::newRow("早上八点提醒我吃0.5毫克地高辛") << QStringLiteral("早上八点提醒我吃0.5毫克地高辛")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃地高辛") << QStringLiteral("0.5毫克");
+    QTest::newRow("早上八点三片降压药记得吃") << QStringLiteral("早上八点三片降压药记得吃")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃降压药") << QStringLiteral("三片");
+    QTest::newRow("早上八点一片降压药记得吃") << QStringLiteral("早上八点一片降压药记得吃")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃降压药") << QStringLiteral("一片");
+    QTest::newRow("早上八点半片降压药记得吃") << QStringLiteral("早上八点半片降压药记得吃")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃降压药") << QStringLiteral("半片");
+    QTest::newRow("早上八点二十毫升糖浆记得喝") << QStringLiteral("早上八点二十毫升糖浆记得喝")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("喝糖浆") << QStringLiteral("二十毫升");
+    QTest::newRow("早上八点，10毫克降压药，记得吃") << QStringLiteral("早上八点，10毫克降压药，记得吃")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃降压药") << QStringLiteral("10毫克");
+    QTest::newRow("早上八点提醒我吃1/2片降压药") << QStringLiteral("早上八点提醒我吃1/2片降压药")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃降压药") << QStringLiteral("半片");
+    QTest::newRow("早上八点提醒我吃1/4片降压药") << QStringLiteral("早上八点提醒我吃1/4片降压药")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃降压药") << QStringLiteral("四分之一片");
+    QTest::newRow("早上八点提醒我吃四分之一片降压药") << QStringLiteral("早上八点提醒我吃四分之一片降压药")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃降压药") << QStringLiteral("四分之一片");
+    QTest::newRow("早上八点提醒我吃一点五片药") << QStringLiteral("早上八点提醒我吃一点五片药")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("一点五片");
+    QTest::newRow("每天早上八点提醒我一点五片降压药") << QStringLiteral("每天早上八点提醒我一点五片降压药")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("降压药") << QStringLiteral("一点五片");
+    QTest::newRow("早上八点提醒我喝一百毫升水") << QStringLiteral("早上八点提醒我喝一百毫升水")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("喝水") << QStringLiteral("一百毫升");
+    QTest::newRow("每天早上八点十五提醒我吃药") << QStringLiteral("每天早上八点十五提醒我吃药")
+        << QStringLiteral("08:15") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天早上八点零五分提醒我吃药") << QStringLiteral("每天早上八点零五分提醒我吃药")
+        << QStringLiteral("08:05") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天早上八点一刻提醒我吃药") << QStringLiteral("每天早上八点一刻提醒我吃药")
+        << QStringLiteral("08:15") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天早上八点钟提醒我吃药。") << QStringLiteral("每天早上八点钟提醒我吃药。")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天早上八点提醒我吃二甲双胍") << QStringLiteral("每天早上八点提醒我吃二甲双胍")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃二甲双胍") << QStringLiteral("");
+    QTest::newRow("每天早上八点提醒我吃碳酸钙D3片") << QStringLiteral("每天早上八点提醒我吃碳酸钙D3片")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃碳酸钙D3片") << QStringLiteral("");
+    QTest::newRow("每天早上八点提醒我喝一点水") << QStringLiteral("每天早上八点提醒我喝一点水")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("喝一点水") << QStringLiteral("");
+    QTest::newRow("每晚八点提醒我吃药") << QStringLiteral("每晚八点提醒我吃药")
+        << QStringLiteral("20:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天晚八点提醒我吃药") << QStringLiteral("每天晚八点提醒我吃药")
+        << QStringLiteral("20:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天晚饭后八点提醒我吃药") << QStringLiteral("每天晚饭后八点提醒我吃药")
+        << QStringLiteral("20:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天早八点提醒我吃药") << QStringLiteral("每天早八点提醒我吃药")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天晚上十点提醒我吃药") << QStringLiteral("每天晚上十点提醒我吃药")
+        << QStringLiteral("22:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天半夜十二点提醒我吃药") << QStringLiteral("每天半夜十二点提醒我吃药")
+        << QStringLiteral("00:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天夜里一点提醒我吃药") << QStringLiteral("每天夜里一点提醒我吃药")
+        << QStringLiteral("01:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天凌晨四点提醒我吃药") << QStringLiteral("每天凌晨四点提醒我吃药")
+        << QStringLiteral("04:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天中午一点提醒我吃药") << QStringLiteral("每天中午一点提醒我吃药")
+        << QStringLiteral("13:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每天20:30提醒我吃药") << QStringLiteral("每天20:30提醒我吃药")
+        << QStringLiteral("20:30") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("能不能明天早上八点提醒我吃药") << QStringLiteral("能不能明天早上八点提醒我吃药")
+        << QStringLiteral("08:00") << QStringLiteral("once") << QStringLiteral("吃药") << QString();
+    QTest::newRow("明早八点提醒我吃药") << QStringLiteral("明早八点提醒我吃药")
+        << QStringLiteral("08:00") << QStringLiteral("once") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("明天周四早上八点提醒我去公园") << QStringLiteral("明天周四早上八点提醒我去公园")
+        << QStringLiteral("08:00") << QStringLiteral("once") << QStringLiteral("去公园") << QStringLiteral("");
+    QTest::newRow("从今天开始每天早上八点提醒我吃药") << QStringLiteral("从今天开始每天早上八点提醒我吃药")
+        << QStringLiteral("08:00") << QStringLiteral("daily") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每周一到周五早上八点提醒我吃药") << QStringLiteral("每周一到周五早上八点提醒我吃药")
+        << QStringLiteral("08:00") << QStringLiteral("weekly") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每周一、三、五早上八点提醒我吃药") << QStringLiteral("每周一、三、五早上八点提醒我吃药")
+        << QStringLiteral("08:00") << QStringLiteral("weekly") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每周一三点提醒我下午吃药") << QStringLiteral("每周一三点提醒我下午吃药")
+        << QStringLiteral("15:00") << QStringLiteral("weekly") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("每个月15号早上八点提醒我吃药") << QStringLiteral("每个月15号早上八点提醒我吃药")
+        << QStringLiteral("08:00") << QStringLiteral("monthly") << QStringLiteral("吃药") << QStringLiteral("");
+    QTest::newRow("明天早上八点提醒我取消快递") << QStringLiteral("明天早上八点提醒我取消快递")
+        << QStringLiteral("08:00") << QStringLiteral("once") << QStringLiteral("取消快递") << QStringLiteral("");
+    QTest::newRow("明天早上八点提醒我给三姐打电话") << QStringLiteral("明天早上八点提醒我给三姐打电话")
+        << QStringLiteral("08:00") << QStringLiteral("once") << QStringLiteral("给三姐打电话") << QStringLiteral("");
+}
+
+void TestAg1Assistant::parsedExactly()
+{
+    QFETCH(QString, text);
+    const PlanIntent::Result r = PlanIntent::parse(text, QStringLiteral("2026-12-16"));
+    QVERIFY(r.ok);
+    QVERIFY2(!r.needsClarify, qPrintable(r.clarifyText));
+    QTEST(r.time, "time");
+    QTEST(r.ruleKind, "rule");
+    QTEST(r.title, "title");
+    QTEST(r.dose, "dose");
+    if (text.contains(QStringLiteral("周五")) || text.contains(QStringLiteral("三、五")))
+        QCOMPARE(r.weekdays, text.contains(QStringLiteral("到")) ? (QList<int> { 1, 2, 3, 4, 5 })
+                                                                 : (QList<int> { 1, 3, 5 }));
+    if (text.contains(QStringLiteral("一三点")))
+        QCOMPARE(r.weekdays, QList<int> { 1 });
+    // 确认语必须带时段，否则听不出早晚。
+    static const QRegularExpression period(QStringLiteral("凌晨|早上|中午|下午|晚上"));
+    QVERIFY2(r.confirmText.contains(period), qPrintable(r.confirmText));
+}
+
+void TestAg1Assistant::askInsteadOfGuess_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::newRow("每天早晚八点提醒我吃降压药") << QStringLiteral("每天早晚八点提醒我吃降压药");
+    QTest::newRow("早上八点和晚上八点提醒我吃药") << QStringLiteral("早上八点和晚上八点提醒我吃药");
+    QTest::newRow("每天早上八点、下午两点提醒我吃药") << QStringLiteral("每天早上八点、下午两点提醒我吃药");
+    QTest::newRow("每天早中晚八点提醒我吃药") << QStringLiteral("每天早中晚八点提醒我吃药");
+    QTest::newRow("早上八点到九点提醒我锻炼") << QStringLiteral("早上八点到九点提醒我锻炼");
+    QTest::newRow("明天早上八点提醒我周一去医院复查") << QStringLiteral("明天早上八点提醒我周一去医院复查");
+    QTest::newRow("明天周六早上八点提醒我去公园") << QStringLiteral("明天周六早上八点提醒我去公园");
+    QTest::newRow("每天早上八点提醒我给周三奶奶打电话") << QStringLiteral("每天早上八点提醒我给周三奶奶打电话");
+    QTest::newRow("每周三次早上八点提醒我量血压") << QStringLiteral("每周三次早上八点提醒我量血压");
+    QTest::newRow("每周三天早上八点提醒我量血压") << QStringLiteral("每周三天早上八点提醒我量血压");
+    QTest::newRow("一天三次早上八点提醒我吃药") << QStringLiteral("一天三次早上八点提醒我吃药");
+    QTest::newRow("从明天开始每天早上八点提醒我吃药") << QStringLiteral("从明天开始每天早上八点提醒我吃药");
+    QTest::newRow("明天起早上八点提醒我吃药") << QStringLiteral("明天起早上八点提醒我吃药");
+    QTest::newRow("每个月15号和30号早上八点提醒我吃药") << QStringLiteral("每个月15号和30号早上八点提醒我吃药");
+    QTest::newRow("12月20日早上八点提醒我去医院") << QStringLiteral("12月20日早上八点提醒我去医院");
+    QTest::newRow("15号早上八点提醒我去医院") << QStringLiteral("15号早上八点提醒我去医院");
+    QTest::newRow("每隔一天早上八点提醒我吃药") << QStringLiteral("每隔一天早上八点提醒我吃药");
+    QTest::newRow("每两天早上八点提醒我吃药") << QStringLiteral("每两天早上八点提醒我吃药");
+    QTest::newRow("下周一早上八点提醒我去医院") << QStringLiteral("下周一早上八点提醒我去医院");
+    QTest::newRow("周末早上八点提醒我去公园") << QStringLiteral("周末早上八点提醒我去公园");
+    QTest::newRow("明天两点提醒我去医院") << QStringLiteral("明天两点提醒我去医院");
+    QTest::newRow("每天八点提醒我吃药") << QStringLiteral("每天八点提醒我吃药");
+    QTest::newRow("明天2:00提醒我去医院") << QStringLiteral("明天2:00提醒我去医院");
+    QTest::newRow("早上十二点提醒我吃药") << QStringLiteral("早上十二点提醒我吃药");
+    QTest::newRow("早上二十点提醒我吃药") << QStringLiteral("早上二十点提醒我吃药");
+    QTest::newRow("明天晚上十二点提醒我吃药") << QStringLiteral("明天晚上十二点提醒我吃药");
+    QTest::newRow("每天早上八点提醒我晚饭后吃药") << QStringLiteral("每天早上八点提醒我晚饭后吃药");
+    QTest::newRow("早上八点提醒我吃1-2片降压药") << QStringLiteral("早上八点提醒我吃1-2片降压药");
+    QTest::newRow("早上八点提醒我吃两三片降压药") << QStringLiteral("早上八点提醒我吃两三片降压药");
+    QTest::newRow("早上八点提醒我吃一到两片降压药") << QStringLiteral("早上八点提醒我吃一到两片降压药");
+    QTest::newRow("早上八点提醒我吃一片降压药和两片钙片") << QStringLiteral("早上八点提醒我吃一片降压药和两片钙片");
+    QTest::newRow("早上八点提醒我连续吃七天药") << QStringLiteral("早上八点提醒我连续吃七天药");
+    QTest::newRow("差五分早上八点提醒我吃药") << QStringLiteral("差五分早上八点提醒我吃药");
+    QTest::newRow("每天早八晚八提醒我吃药") << QStringLiteral("每天早八晚八提醒我吃药");
+    QTest::newRow("每天早上八点提醒我一片") << QStringLiteral("每天早上八点提醒我一片");
+    QTest::newRow("每天早上八点提醒我") << QStringLiteral("每天早上八点提醒我");
+    QTest::newRow("每天早上八点提醒我吃两片") << QStringLiteral("每天早上八点提醒我吃两片");
+    QTest::newRow("把早上八点吃药的提醒取消") << QStringLiteral("把早上八点吃药的提醒取消");
+    QTest::newRow("取消早上八点提醒我吃药") << QStringLiteral("取消早上八点提醒我吃药");
+    QTest::newRow("早上八点不用提醒我吃药了") << QStringLiteral("早上八点不用提醒我吃药了");
+    QTest::newRow("把早上八点的提醒改成九点") << QStringLiteral("把早上八点的提醒改成九点");
+    QTest::newRow("早上八点吃药的闹钟删掉") << QStringLiteral("早上八点吃药的闹钟删掉");
+    QTest::newRow("早上八点的提醒关掉") << QStringLiteral("早上八点的提醒关掉");
+}
+
+void TestAg1Assistant::askInsteadOfGuess()
+{
+    QFETCH(QString, text);
+    const PlanIntent::Result r = PlanIntent::parse(text, QStringLiteral("2026-12-16"));
+    QVERIFY(r.ok);             // 留在本地反问，不落到大模型
+    QVERIFY2(r.needsClarify, qPrintable(r.confirmText));
+    QVERIFY(!r.clarifyText.isEmpty());
+}
+
+void TestAg1Assistant::notACreateRequest_data()
+{
+    QTest::addColumn<QString>("text");
+    QTest::newRow("早上八点提醒我吃药了吗") << QStringLiteral("早上八点提醒我吃药了吗");
+    QTest::newRow("早上八点的药我吃过了，不用记得") << QStringLiteral("早上八点的药我吃过了，不用记得");
+    QTest::newRow("几点提醒我早上八点吃药") << QStringLiteral("几点提醒我早上八点吃药");
+    QTest::newRow("早上八点提醒过我吃药") << QStringLiteral("早上八点提醒过我吃药");
+    QTest::newRow("早上八点的药我已经吃了，别忘了") << QStringLiteral("早上八点的药我已经吃了，别忘了");
+}
+
+void TestAg1Assistant::notACreateRequest()
+{
+    QFETCH(QString, text);
+    const PlanIntent::Result r = PlanIntent::parse(text, QStringLiteral("2026-12-16"));
+    QVERIFY2(!r.ok || r.needsClarify, qPrintable(r.confirmText));
 }
 
 QTEST_MAIN(TestAg1Assistant)

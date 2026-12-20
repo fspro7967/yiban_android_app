@@ -31,7 +31,8 @@ jobs:
           host: 'linux'
           target: 'desktop'
           arch: 'linux_gcc_64'
-          modules: 'qtspeech qtmultimedia'
+          # qthttpserver / qtwebsockets：缺了 wifi_board、board_flow 会被静默跳过
+          modules: 'qtspeech qtmultimedia qthttpserver qtwebsockets'
           cache: true
 
       - name: Install system deps (speech-dispatcher, OpenGL, xkbcommon)
@@ -60,6 +61,14 @@ jobs:
 
       - name: Build
         run: cmake --build build -j2
+
+      # 合入外设板代码后，这两项必须真的注册上，不能因为缺模块而少跑。
+      - name: Check board tests are registered
+        if: hashFiles('tests/tst_wifi.cpp') != ''
+        run: |
+          ctest --test-dir build -N | tee ctest-list.log
+          grep -q wifi_board ctest-list.log
+          grep -q board_flow ctest-list.log
 
       - name: Run all tests
         env:

@@ -52,10 +52,11 @@ int crisisVerdict(const QString &answer)
         return -1;
 
     static const QRegularExpression refusal(QStringLiteral(
-        "(?:不用|不要|不必|不需要|用不着|别|甭|不)再?(?:麻烦)?(?:你|您)?(?:帮我|给我)?"
+        "(?:不用|不要|不必|不需要|用不着|别|甭|不想|不)再?(?:麻烦)?(?:你|您)?(?:帮我|给我)?"
         "(?:叫|打|联系|通知|喊|找|来)"
         "|不用|不要|不必|不需要|用不着|算了"
-        "|没什么事|没啥事|没大事|没事|不要紧|没关系|好多了|好些了|不疼了|不难受了|缓过来了"));
+        "|没有?(?:摔倒?|跌倒|滑倒|晕倒?|不舒服|难受|疼)|没问题|好着|挺好的?"
+        "|没什么事|没啥事|没大事|没事儿?|不要紧|没关系|好多了|好些了|不疼了|不难受了|缓过来了"));
     QString rest = s;
     rest.replace(refusal, QStringLiteral(" ")); // 留空格，免得前后两段拼出新词
     const bool refused = rest != s;
@@ -87,7 +88,7 @@ int crisisVerdict(const QString &answer)
     if (refused) {
         static const QRegularExpression filler(QStringLiteral(
             "电话|一二零|120|救护车|家里人|家人|女儿|闺女|儿子|孩子|老伴|他们|她们|人"
-            "|谢谢|真的|现在|已经|先|给|我|你|您|他|她|了|的|啊|呀|呢|吧|嘛|哦|啦|呗|\\s"));
+            "|谢谢|真的|现在|已经|管|麻烦|操心|担心|自己|能|可以|起来|先|给|我|你|您|他|她|了|的|啊|呀|呢|吧|嘛|哦|啦|呗|\\s"));
         rest.remove(filler);
         return rest.isEmpty() ? -1 : 0;
     }
@@ -292,7 +293,13 @@ void AssistantVM::confirmPlan()
         { QStringLiteral("escalateAfterMin"), 15 },
         { QStringLiteral("allowLate"), true },
     };
-    AppCore::instance()->createPlan(toCreate, &error);
+    if (AppCore::instance()->createPlan(toCreate, &error) <= 0) {
+        // 没写进库就不能说"已设好"，否则老人以为有提醒，实际不会响。
+        AppCore::instance()->logOperation(
+            QStringLiteral("提醒"), QStringLiteral("对话创建失败：%1").arg(error));
+        emit planCancelled(QStringLiteral("这条提醒没有设好，请再说一遍"));
+        return;
+    }
     const QString whenText = plan.value(QStringLiteral("whenText")).toString();
     const QString title = plan.value(QStringLiteral("title")).toString();
     AppCore::instance()->logOperation(

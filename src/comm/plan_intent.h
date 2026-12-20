@@ -25,7 +25,8 @@ struct Result {
     int monthDay = 0;    // monthly：1..31；0 表示句子没写
     QString whenText;    // 明天早上八点（给人看的）
     QString confirmText; // 你是说……对吗？
-    // weekly/monthly 但没说清哪天/几号：需要反问，不能拿今天顶替（评审 P0-3/P1）。
+    // 有一处没听准（没说哪天、两个时间、没用上的数字、没说什么事、要取消修改……）：
+    // ok 仍为 true（留在本地，不发大模型），但只反问 clarifyText，不进确认、不写库。
     bool needsClarify = false;
     QString clarifyText;
 };

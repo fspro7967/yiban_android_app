@@ -49,6 +49,7 @@ private slots:
     void crisisNotRefusal();             // 含"不/别/没"但不是拒绝：呼救或重问，不能取消
     void crisisLogWithoutCaregiver();    // 没联系人时日志如实写 120
     void confirmUnrelatedReasks();       // 听不懂：把确认问句再问一遍并重新计时
+    void failedWriteIsNotReportedAsDone(); // 没写进库不能说"已设好"
     void confirmParticles_data();
     void confirmParticles();             // "好呀/好嘛/行呗"算同意，"是嘛"不算
 };
@@ -404,6 +405,14 @@ void TestAssistantVm::crisisRefusalVariants_data()
     QTest::newRow("不用了，谢谢") << QStringLiteral("不用了，谢谢");
     QTest::newRow("不用呀") << QStringLiteral("不用呀");
     QTest::newRow("不疼了，不用叫") << QStringLiteral("不疼了，不用叫");
+    QTest::newRow("没事儿") << QStringLiteral("没事儿");
+    QTest::newRow("没事儿，不用") << QStringLiteral("没事儿，不用");
+    QTest::newRow("不用管我") << QStringLiteral("不用管我");
+    QTest::newRow("不用麻烦了") << QStringLiteral("不用麻烦了");
+    QTest::newRow("不用，我自己能起来") << QStringLiteral("不用，我自己能起来");
+    QTest::newRow("我没摔倒") << QStringLiteral("我没摔倒");
+    QTest::newRow("没摔，好着呢") << QStringLiteral("没摔，好着呢");
+    QTest::newRow("不想打") << QStringLiteral("不想打");
 }
 
 void TestAssistantVm::crisisRefusalVariants()
@@ -431,6 +440,9 @@ void TestAssistantVm::crisisNotRefusal_data()
     QTest::newRow("不用打120，快叫我女儿") << QStringLiteral("不用打120，快叫我女儿") << 1;
     QTest::newRow("我没力气，帮我叫人") << QStringLiteral("我没力气，帮我叫人") << 1;
     QTest::newRow("我不行了") << QStringLiteral("我不行了") << 1;
+    QTest::newRow("没摔倒，就是胸口疼") << QStringLiteral("没摔倒，就是胸口疼") << 0;
+    QTest::newRow("不用，我自己起不来") << QStringLiteral("不用，我自己起不来") << 0;
+    QTest::newRow("没事儿吗") << QStringLiteral("没事儿吗") << 0;
     QTest::newRow("别不管我") << QStringLiteral("别不管我") << 0;
     QTest::newRow("不是没事") << QStringLiteral("不是没事") << 0;
     QTest::newRow("没事吗") << QStringLiteral("没事吗") << 0;
@@ -497,6 +509,25 @@ void TestAssistantVm::confirmUnrelatedReasks()
     QVERIFY(vm->m_confirmTimer->isActive());
     QVERIFY(vm->confirmPending());
     QCOMPARE(cancelled.count(), 0);
+}
+
+void TestAssistantVm::failedWriteIsNotReportedAsDone()
+{
+    AppCore::instance()->resetStorage();
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy confirmed(vm, &AssistantVM::planConfirmed);
+    QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+    const int before = AppCore::instance()->plans().size();
+
+    vm->proposePlan(QStringLiteral("明天早上八点提醒我吃降压药"));
+    vm->m_pendingPlan[QStringLiteral("title")] = QString(); // 让写库失败
+    vm->confirmPlan();
+
+    QCOMPARE(AppCore::instance()->plans().size(), before);
+    QCOMPARE(confirmed.count(), 0);
+    QCOMPARE(cancelled.count(), 1);
+    QVERIFY(!cancelled.at(0).at(0).toString().contains(QStringLiteral("已设好")));
+    QVERIFY(!vm->confirmPending());
 }
 
 void TestAssistantVm::confirmParticles_data()
