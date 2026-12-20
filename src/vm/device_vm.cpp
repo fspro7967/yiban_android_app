@@ -869,6 +869,14 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
         return;
     if (!m_voiceEnabled && !isInteractiveTag(tag))
         return;
+    // 桌面（CI 没有音频，QTextToSpeech 在 speech-dispatcher 上会卡住）仍遵守"语音播报"开关；
+    // A-3 的"交互类不出声也要播"只针对 Android（那边走 Platform::speak）。
+    // 注意要复位 VoiceVM 的 speaking，否则 say() 之后状态会卡在 speaking。
+    if (!Platform::isAndroid() && !m_voiceEnabled) {
+        if (VoiceVM::instance()->state() == QLatin1String("speaking"))
+            VoiceVM::instance()->handleSpeechFinished();
+        return;
+    }
 
     const bool manual = tag.startsWith(QStringLiteral("manual"));
     const bool emergency = tag.startsWith(QStringLiteral("sos"));
