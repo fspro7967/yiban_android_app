@@ -99,7 +99,7 @@ void TestVoiceVM::wakeThenUtterance()
     QVERIFY(engine->listening);
 
     vm->handleWakeWord(QStringLiteral("小伴小伴"));
-    QCOMPARE(vm->state(), QStringLiteral("thinking"));
+    QCOMPARE(vm->state(), QStringLiteral("speaking"));   // 触发 say("我在")：状态已经是播报
     QCOMPARE(spoken.count(), 1);
     QCOMPARE(spoken.at(0).at(0).toString(), QStringLiteral("我在"));
     QCOMPARE(engine->utterances, 0);           // 应答还没播完，不能起听一句

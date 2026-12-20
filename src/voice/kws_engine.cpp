@@ -276,6 +276,7 @@ bool KwsEngine::available() const
 
 bool KwsEngine::startListening()
 {
+    m_shouldListen = true;
     if (!m_ready)
         return false;      // 还没准备好：不当成"在听"（审计 A-2）
     if (m_listening)
@@ -295,6 +296,7 @@ bool KwsEngine::startListening()
 
 void KwsEngine::stopListening()
 {
+    m_shouldListen = false;
     if (m_listening) {
         Platform::stopAudioCapture();
         m_listening = false;
@@ -318,7 +320,8 @@ void KwsEngine::handleCaptureStopped()
     m_listening = false;
     qWarning().noquote() << "kws: 采集线程意外退出，2 秒后重试";
     QTimer::singleShot(2000, this, [this] {
-        if (!m_ready || m_listening)
+        // 这 2 秒内关开关 / 暂停了就别再开麦（审计第三轮 S-1）
+        if (!m_ready || m_listening || !m_shouldListen)
             return;
         if (Platform::startAudioCapture()) {
             m_listening = true;

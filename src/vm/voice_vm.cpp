@@ -293,6 +293,10 @@ void VoiceVM::say(const QString &text, const QString &tag)
     const QString spoken = cleanForSpeech(text);
     if (spoken.isEmpty())
         return;
+    // 不是唤醒应答的播报（例如播「我在」时正好到点提醒）说明这次唤醒被打断了：
+    // 别再在播完后转去"听一句"，否则老人说"吃了"会被当成问助手（审计第三轮 S-5）。
+    if (m_awaitingUtterance && tag != QLatin1String("manual-wake"))
+        m_awaitingUtterance = false;
     // 如果正在"听一句"（系统识别），先停掉：否则播报的声音会被识别成老人说的话（P2-7）
     if (m_listeningUtterance) {
         Platform::stopVoiceListening();

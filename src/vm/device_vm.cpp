@@ -110,6 +110,13 @@ DeviceVM::DeviceVM(QObject *parent)
         emit audioChanged();
     });
 
+    // 语音呼救的"来源"标记 15 秒后清掉；每次重新喊都会 restart，不会被上一轮的定时器提前清（S-4）
+    m_pendingVoiceSosTimer = new QTimer(this);
+    m_pendingVoiceSosTimer->setSingleShot(true);
+    connect(m_pendingVoiceSosTimer, &QTimer::timeout, this, [this] {
+        m_pendingVoiceSos = false;
+    });
+
     AppCore *core = AppCore::instance();
     connect(core, &AppCore::toast, this, &DeviceVM::toast);
     connect(core, &AppCore::demoModeChanged, this, &DeviceVM::demoModeChanged);
@@ -230,11 +237,13 @@ DeviceVM::DeviceVM(QObject *parent)
                 QStringLiteral("60 秒内重复的语音呼救「%1」，已忽略").arg(word));
             return;
         }
-        // 没填紧急联系人：别让老人以为在联系（审计第二轮 P1-1 / t05b）
+        // 没填紧急联系人：别让老人以为在联系（审计第二轮 P1-1 / t05b）；要有声音（第三轮 S-2）
         if (AppCore::instance()->caregiverPhone().trimmed().isEmpty()) {
             AppCore::instance()->logOperation(
                 QStringLiteral("呼救"), QStringLiteral("语音呼救但还没填紧急联系人"));
             emit toast(QStringLiteral("还没有紧急联系人，请先到设置里填写"));
+            VoiceVM::instance()->say(QStringLiteral("还没有填紧急联系人，请先到设置里填写"),
+                                     QStringLiteral("sos"));
             return;
         }
         m_voiceSosWord = word;
@@ -242,8 +251,9 @@ DeviceVM::DeviceVM(QObject *parent)
         m_lastVoiceSosAt = now;
         m_lastVoiceSosDelivered = false;   // 等 sos() 真的拨出/发短信才置 true
         // 兜底：如果 startSos() 因为倒计时已开等原因直接返回，15 秒后清掉来源标记，
-        // 否则下一次按钮呼救的短信会写成"手机听到…喊救命"（审计第二轮 P1-4）
-        QTimer::singleShot(15000, this, [this] { m_pendingVoiceSos = false; });
+        // 否则下一次按钮呼救的短信会写成"手机听到…喊救命"（审计第二轮 P1-4）。
+        // 用成员定时器 restart，重新喊时不会被上一轮提前清掉（第三轮 S-4）。
+        m_pendingVoiceSosTimer->start(15000);
         AppCore::instance()->logOperation(
             QStringLiteral("呼救"), QStringLiteral("识别到呼救词「%1」，进入呼救倒计时").arg(word));
         emit voiceSosRequested(word);
@@ -971,18 +981,22 @@ void DeviceVM::stopVoiceConfirm()
 void DeviceVM::clearPendingVoiceSos()
 {
     m_pendingVoiceSos = false;
+    if (m_pendingVoiceSosTimer)
+        m_pendingVoiceSosTimer->stop();
     Platform::cancelNotification(9002);   // 清掉上面那条全屏呼救通知（审计第二轮 P1-3）
 }
 
 void DeviceVM::onVoiceResult(const QString &text)
 {
+    // 不是本次语音确认的结果（例如听一句被呼救页打断后迟到的）：直接忽略，
+    // 不能多恢复一次把呼救页的暂停给解掉（审计第三轮 S-3）。
+    if (!m_voiceListening)
+        return;
+
     // 无论哪个分支返回，麦克风都要还给 KWS（审计 A-4：恢复放在最开头）。
     VoiceVM::instance()->resumeListening();
-
-    if (m_voiceListening) {
-        m_voiceListening = false;
-        emit voiceListeningChanged();
-    }
+    m_voiceListening = false;
+    emit voiceListeningChanged();
 
     const VoiceIntent::Intent intent = VoiceIntent::classify(text);
 

@@ -26,15 +26,34 @@ bool isSosKeyword(const QString &word)
 
 bool containsSosWord(const QString &text)
 {
-    // 整句识别用**整句匹配**，不能 contains：
-    //   "我的救命药放哪了" / "他是我的救命恩人" 都会因为含"救命"被误判成呼救（审计 PR #18 P1-5）。
-    // 规则：去掉标点和空白后，整句只由呼救词组成（可以连喊多遍）才算。
-    //   "救命" / "救命！" / "救命救命" / "救命救命救命" → 呼救；
-    //   "救命，我摔倒了" / "我不行了，先睡了" → 不算（说话不是在喊救）。
+    // 唤醒后整句识别用（审计第三轮 M-3）：**看句首**，不要整句全等——
+    //   * 允许前缀语气词「快 / 来人 / 来人啊 / 喂 / 哎 / 啊 / 呀」；
+    //   * 呼救词在句首、后面接别的话也算（"救命，我摔倒了"），语气词随便跟；
+    //   * 排除名词搭配（"救命药""救命恩人""救命稻草"）；
+    //   * "我不行了" 只有整句就是它（可带语气词）才算，排除"我不行了，先睡了"。
     static const QRegularExpression punct(
             QStringLiteral("[\\s，。！？、,.!?;；:：\"'‘’“”（）()]+"));
-    QString s = text;
+    QString s = text.trimmed();
     s.remove(punct);
+    if (s.isEmpty())
+        return false;
+
+    static const QStringList prefixes = {
+        QStringLiteral("快来人"), QStringLiteral("来人啊"), QStringLiteral("来人"),
+        QStringLiteral("快"), QStringLiteral("喂"), QStringLiteral("哎"),
+        QStringLiteral("啊"), QStringLiteral("呀"),
+    };
+    bool stripped = true;
+    while (stripped) {
+        stripped = false;
+        for (const QString &p : prefixes) {
+            if (s.startsWith(p)) {
+                s.remove(0, p.size());
+                stripped = true;
+                break;
+            }
+        }
+    }
     if (s.isEmpty())
         return false;
 
@@ -42,22 +61,23 @@ bool containsSosWord(const QString &text)
     std::sort(words.begin(), words.end(),
               [](const QString &a, const QString &b) { return a.size() > b.size(); });
 
-    QString rest = s;
-    bool any = false;
-    while (!rest.isEmpty()) {
-        bool cut = false;
-        for (const QString &w : words) {
-            if (rest.startsWith(w)) {
-                rest.remove(0, w.size());
-                any = true;
-                cut = true;
-                break;
-            }
+    for (const QString &w : words) {
+        if (!s.startsWith(w))
+            continue;
+        const QString rest = s.mid(w.size());
+        if (w == QStringLiteral("我不行了")) {
+            // 只认整句就是「我不行了」+ 可选语气词；"我不行了，先睡了"不算
+            static const QString tail = QStringLiteral("啊呀吧了");
+            if (rest.isEmpty())
+                return true;
+            return rest.size() == 1 && tail.contains(rest.at(0));
         }
-        if (!cut)
-            return false;       // 剩下的不是呼救词 → 整句不算
+        if (w == QStringLiteral("救命") && !rest.isEmpty()
+                && QStringLiteral("药恩稻").contains(rest.at(0)))
+            return false;          // "救命药""救命恩人""救命稻草"：名词搭配，不算呼救
+        return true;               // 呼救词在句首，后面接别的话也算
     }
-    return any;
+    return false;
 }
 
 QStringList displayWordsFromKeywords(const QString &content)

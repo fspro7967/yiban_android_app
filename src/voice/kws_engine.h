@@ -55,5 +55,8 @@ private:
     const SherpaOnnxKeywordSpotter *m_spotter = nullptr;
     const SherpaOnnxOnlineStream *m_stream = nullptr;
     std::atomic_bool m_listening {false};
+    // "现在应该听吗"：startListening 置 true，stopListening 开头置 false。
+    // 采集异常后的 2 秒重试先看它，关开关 / 暂停期间不会偷偷把麦克风再打开（审计第三轮 S-1）。
+    std::atomic_bool m_shouldListen {false};
     std::vector<float> m_pcm;   // 复用，避免每块分配
 };

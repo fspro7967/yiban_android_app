@@ -213,6 +213,7 @@ private:
     qint64 m_lastVoiceSosAt = 0;      // 上一次语音呼救尝试的时间
     bool m_lastVoiceSosDelivered = false; // 上一次语音呼救真的拨出/发了短信（冷却依据）
     bool m_pendingVoiceSos = false;   // 这次 sos() 是语音触发的（决定短信文案）
+    QTimer *m_pendingVoiceSosTimer = nullptr; // 15 秒清来源标记；重喊时重新计时（审计第三轮 S-4）
     QString m_voiceSosWord;           // 语音触发的呼救词（写进短信）
     QString m_role = QStringLiteral("elder");
     QString m_serverUrl = QStringLiteral("http://101.245.109.50:8000/v1");
