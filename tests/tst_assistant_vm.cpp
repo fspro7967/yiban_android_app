@@ -50,6 +50,14 @@ private slots:
     void crisisLogWithoutCaregiver();    // 没联系人时日志如实写 120
     void confirmUnrelatedReasks();       // 听不懂：把确认问句再问一遍并重新计时
     void failedWriteIsNotReportedAsDone(); // 没写进库不能说"已设好"
+    // 反问后的草稿
+    void draftFilledThenConfirmed();     // 补上一项后仍要确认才写库
+    void draftAsksNextMissingPart();     // 缺两项时接着问下一项
+    void draftUnfitAnswerReasksOnceThenDrops();
+    void draftTimesOut();
+    void draftCancelled();
+    void draftDroppedByCrisis();         // 危机优先，草稿作废
+    void draftReplacedByFullSentence();  // 说了完整的新提醒就用新的
     void confirmParticles_data();
     void confirmParticles();             // "好呀/好嘛/行呗"算同意，"是嘛"不算
 };
@@ -528,6 +536,128 @@ void TestAssistantVm::failedWriteIsNotReportedAsDone()
     QCOMPARE(cancelled.count(), 1);
     QVERIFY(!cancelled.at(0).at(0).toString().contains(QStringLiteral("已设好")));
     QVERIFY(!vm->confirmPending());
+}
+
+// ---- 反问后的草稿 ----
+
+void TestAssistantVm::draftFilledThenConfirmed()
+{
+    AppCore::instance()->resetStorage();
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy clarify(vm, &AssistantVM::planClarify);
+    QSignalSpy proposed(vm, &AssistantVM::planProposed);
+    const int before = AppCore::instance()->plans().size();
+
+    vm->proposePlan(QStringLiteral("每天八点提醒我吃药"));
+    QCOMPARE(clarify.count(), 1);
+    QVERIFY(vm->draftPending());
+    QVERIFY(vm->m_draftTimer->isActive());
+    QVERIFY(!vm->confirmPending());
+
+    vm->ask(QStringLiteral("晚上"));                        // 语音和文字的下一句都走得通
+    QVERIFY(!vm->draftPending());
+    QVERIFY(!vm->m_draftTimer->isActive());
+    QVERIFY(vm->confirmPending());
+    QCOMPARE(proposed.count(), 1);
+    QCOMPARE(AppCore::instance()->plans().size(), before);   // 确认前不写库
+
+    vm->ask(QStringLiteral("对"));
+    QCOMPARE(AppCore::instance()->plans().size(), before + 1);
+    const QVariantMap rule = AppCore::instance()->plans().last().toMap().value(QStringLiteral("rule")).toMap();
+    QCOMPARE(rule.value(QStringLiteral("times")).toStringList(), QStringList { QStringLiteral("20:00") });
+    QCOMPARE(vm->sentRequestCount(), 0);
+}
+
+void TestAssistantVm::draftAsksNextMissingPart()
+{
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy clarify(vm, &AssistantVM::planClarify);
+    vm->proposePlan(QStringLiteral("每周八点提醒我吃药"));
+    vm->proposePlan(QStringLiteral("星期三"));
+    QCOMPARE(clarify.count(), 2);
+    QVERIFY(clarify.at(0).at(0) != clarify.at(1).at(0));
+    QVERIFY(vm->draftPending());
+    vm->proposePlan(QStringLiteral("晚上"));
+    QVERIFY(vm->confirmPending());
+    QVERIFY(vm->pendingPlan().value(QStringLiteral("confirmText")).toString()
+                .contains(QStringLiteral("每周三晚上")));
+}
+
+void TestAssistantVm::draftUnfitAnswerReasksOnceThenDrops()
+{
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy clarify(vm, &AssistantVM::planClarify);
+    QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+    vm->proposePlan(QStringLiteral("每天八点提醒我吃药"));
+    vm->ask(QStringLiteral("今天天气怎么样"));
+    QCOMPARE(clarify.count(), 2);
+    QCOMPARE(clarify.at(1).at(0), clarify.at(0).at(0));
+    QVERIFY(vm->draftPending());
+    vm->ask(QStringLiteral("我女儿是谁"));
+    QCOMPARE(clarify.count(), 2);
+    QCOMPARE(cancelled.count(), 1);
+    QVERIFY(!vm->draftPending());
+    QVERIFY(!vm->confirmPending());
+    QCOMPARE(vm->sentRequestCount(), 0);
+}
+
+void TestAssistantVm::draftTimesOut()
+{
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+    vm->m_draftTimer->setInterval(20); // 让定时器真的触发
+    vm->proposePlan(QStringLiteral("每天八点提醒我吃药"));
+    QTRY_COMPARE(cancelled.count(), 1);
+    QVERIFY(!vm->draftPending());
+}
+
+void TestAssistantVm::draftCancelled()
+{
+    for (const QString &answer : { QStringLiteral("算了"), QStringLiteral("不用了"), QStringLiteral("不设了吧") }) {
+        AssistantVM *vm = new AssistantVM(this);
+        QSignalSpy clarify(vm, &AssistantVM::planClarify);
+        QSignalSpy cancelled(vm, &AssistantVM::planCancelled);
+        vm->proposePlan(QStringLiteral("每天早上八点提醒我"));
+        vm->ask(answer);
+        QVERIFY2(!vm->draftPending(), qPrintable(answer));
+        QCOMPARE(cancelled.count(), 1);
+        QCOMPARE(clarify.count(), 1);
+        QVERIFY(!vm->confirmPending());
+    }
+}
+
+void TestAssistantVm::draftDroppedByCrisis()
+{
+    AssistantVM *vm = new AssistantVM(this);
+    QSignalSpy detected(vm, &AssistantVM::crisisDetected);
+    vm->proposePlan(QStringLiteral("每天早上八点提醒我"));
+    vm->ask(QStringLiteral("我胸口疼"));
+    QCOMPARE(detected.count(), 1);
+    QVERIFY(!vm->draftPending());
+    QVERIFY(!vm->m_draftTimer->isActive());
+    // 等危机回答时，建计划入口不能插进来。
+    QVERIFY(!vm->proposePlan(QStringLiteral("明天早上八点提醒我吃药")).value(QStringLiteral("ok")).toBool());
+    QVERIFY(!vm->confirmPending());
+    QVERIFY(vm->crisisPending());
+}
+
+void TestAssistantVm::draftReplacedByFullSentence()
+{
+    AssistantVM *vm = new AssistantVM(this);
+    vm->proposePlan(QStringLiteral("每天八点提醒我吃药"));
+    vm->proposePlan(QStringLiteral("明天早上九点提醒我去公园"));
+    QVERIFY(!vm->draftPending());
+    QVERIFY(vm->confirmPending());
+    QCOMPARE(vm->pendingPlan().value(QStringLiteral("title")).toString(), QStringLiteral("去公园"));
+
+    // 新的一句也缺东西：草稿换成新的，不是旧的。
+    AssistantVM *vm2 = new AssistantVM(this);
+    vm2->proposePlan(QStringLiteral("每天八点提醒我吃药"));
+    vm2->proposePlan(QStringLiteral("明天两点提醒我去医院"));
+    QVERIFY(vm2->draftPending());
+    vm2->proposePlan(QStringLiteral("下午"));
+    QCOMPARE(vm2->pendingPlan().value(QStringLiteral("title")).toString(), QStringLiteral("去医院"));
+    QCOMPARE(vm2->pendingPlan().value(QStringLiteral("time")).toString(), QStringLiteral("14:00"));
 }
 
 void TestAssistantVm::confirmParticles_data()

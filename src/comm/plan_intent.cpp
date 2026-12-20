@@ -189,7 +189,9 @@ struct DateHit {
     int offsetDays = 0;
     QList<int> weekdays;
     int monthDay = 0;
-    QString ask; // 非空 = 需要反问
+    QString ask;     // 非空 = 需要反问
+    QString missing; // weekday / monthday：只差这一项
+    qsizetype start = 0, length = 0; // "每周""每月"的位置
 };
 
 #define D_ "[一二三四五六日天1-7](?!点|时|:|\\.|分|天|次|个|遍|回|顿|" UNIT_ ")"
@@ -264,12 +266,18 @@ DateHit takeDate(Sentence &s, const QDate &today, QList<PeriodHit> &periods)
                 addDay(weekdayOf(ch));
         }
     }
-    while (s.take(RE_("每个?" WEEK_)).hasMatch())
+    while ((m = s.take(RE_("每个?" WEEK_))).hasMatch()) {
         weekly = true;
+        out.start = m.capturedStart();
+        out.length = m.capturedLength();
+    }
     std::sort(out.weekdays.begin(), out.weekdays.end());
 
-    while (s.take(RE_("每个?月")).hasMatch())
+    while ((m = s.take(RE_("每个?月"))).hasMatch()) {
         monthly = true;
+        out.start = m.capturedStart();
+        out.length = m.capturedLength();
+    }
     const QRegularExpression &dayOfMonth = RE_("(" NUM_ ")[号日](?!楼|线|院|门|床|房|桌)");
     if (monthly) {
         m = s.take(dayOfMonth);
@@ -297,12 +305,16 @@ DateHit takeDate(Sentence &s, const QDate &today, QList<PeriodHit> &periods)
         out.ask = QStringLiteral("您说了不止一个日期，我没听准。请只说一个，比如\"明天\"或者\"每周一\"。");
     } else if (weekly) {
         out.ruleKind = QStringLiteral("weekly");
-        if (out.weekdays.isEmpty())
+        if (out.weekdays.isEmpty()) {
             out.ask = QStringLiteral("您想每周哪一天提醒？请告诉我星期几。");
+            out.missing = QStringLiteral("weekday");
+        }
     } else if (monthly) {
         out.ruleKind = QStringLiteral("monthly");
-        if (out.monthDay == 0)
+        if (out.monthDay == 0) {
             out.ask = QStringLiteral("您想每月几号提醒？请告诉我日期。");
+            out.missing = QStringLiteral("monthday");
+        }
     } else if (!offsets.isEmpty()) {
         out.ruleKind = QStringLiteral("once");
         out.offsetDays = *offsets.cbegin();
@@ -325,6 +337,8 @@ struct TimeHit {
     int hour = -1;
     int minute = 0;
     QString ask;
+    bool needPeriod = false; // 只差早晚
+    qsizetype start = 0, length = 0; // 钟点的位置
 };
 
 void collectPeriods(Sentence &s, QList<PeriodHit> &periods)
@@ -424,12 +438,14 @@ TimeHit takeTime(Sentence &s, QList<PeriodHit> &periods, bool daily)
         else if (!m.captured(5).isEmpty())
             out.minute = numberValue(m.captured(5));
         start = m.capturedStart();
+        out.length = m.capturedLength();
         s.use(m);
     } else if (colons.size() == 1) {
         const QRegularExpressionMatch m = colons.first();
         out.hour = m.captured(1).toInt();
         out.minute = m.captured(2).toInt();
         start = m.capturedStart();
+        out.length = m.capturedLength();
         colonForm = true;
         s.use(m);
     } else {
@@ -448,6 +464,7 @@ TimeHit takeTime(Sentence &s, QList<PeriodHit> &periods, bool daily)
             return out;
     }
     out.found = true;
+    out.start = start;
 
     // 时段：紧挨钟点的那个用掉；别处的同类时段留在标题里，不同类就反问。
     Period period = Period::None;
@@ -476,8 +493,10 @@ TimeHit takeTime(Sentence &s, QList<PeriodHit> &periods, bool daily)
     // "8:00"按钟表写法算早上，确认语里会说"早上8点"；"2:00"多半是下午，要问。
     if (colonForm && period == Period::None && out.hour >= 6 && out.hour <= 12)
         return out;
-    if (!resolveHour(period, daily, out.hour))
-        out.ask = unclear;
+    if (!resolveHour(period, daily, out.hour)) {
+        out.needPeriod = period == Period::None;
+        out.ask = out.needPeriod ? QStringLiteral("您说的%1点，是早上、下午还是晚上？").arg(out.hour) : unclear;
+    }
     return out;
 }
 
@@ -493,13 +512,14 @@ QString cnNumber(int n) // 1..99
 }
 
 // 认不出或不止一个时返回 false（调用方反问）。没说剂量返回 true、dose 为空。
-bool takeDose(Sentence &s, QString &dose)
+// vague：唯一的剂量说得含糊（"1-2片""两三片"），记下位置，可以只补这一项。
+bool takeDose(Sentence &s, QString &dose, QRegularExpressionMatch &vague)
 {
-    // "1-2片""一到两片"：范围不能替老人挑一个。
-    if (s.has(RE_("(?:[0-9.]+|" N_ "+)(?:-|到|至|或)(?:[0-9.]+|" N_ "+)" UNIT_)))
-        return false;
-
     QStringList found;
+    // 范围不能替老人挑一个。
+    vague = s.take(RE_("(?:[0-9.]+|" N_ "+)(?:-|到|至|或)(?:[0-9.]+|" N_ "+)" UNIT_));
+    if (vague.hasMatch())
+        found << vague.captured(0);
     if (!dose.isEmpty())
         found << dose;
     QRegularExpressionMatch m;
@@ -523,12 +543,16 @@ bool takeDose(Sentence &s, QString &dose)
             "^(?:[一二两三四五六七八九]百(?:零[一二三四五六七八九]|[一二三四五六七八九]十?[一二三四五六七八九]?)?"
             "|[二三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九])$"));
         if (!num.at(0).isDigit() && !cnValid.match(num).hasMatch())
-            return false;
+            vague = m;
         found << num + m.captured(2) + m.captured(3);
     }
     while ((m = s.take(RE_("半" UNIT_))).hasMatch())
         found << m.captured(0);
-    if (found.size() > 1)
+    if (found.size() > 1) {
+        vague = QRegularExpressionMatch(); // 不止一个，要整句重说
+        return false;
+    }
+    if (vague.hasMatch())
         return false;
     dose = found.value(0);
     return true;
@@ -628,7 +652,13 @@ Result parse(const QString &text, const QString &today)
         return out;
 
     // 反问：ok=true 留在本地，needsClarify=true 保证不进确认、不写库。
-    auto ask = [&out](const QString &question) {
+    // missing 为空 = 要整句重说；否则只补 [start, start+length) 这一段。
+    out.draftText = s.text;
+    auto ask = [&out](const QString &question, const QString &missing = QString(),
+                      qsizetype start = 0, qsizetype length = 0) {
+        out.missing = missing;
+        out.slotStart = start;
+        out.slotLength = length;
         out.ok = true;
         out.needsClarify = true;
         out.clarifyText = question;
@@ -675,18 +705,20 @@ Result parse(const QString &text, const QString &today)
     out.weekdays = date.weekdays;
     out.weekday = date.weekdays.isEmpty() ? 0 : date.weekdays.first();
     out.monthDay = date.monthDay;
-    if (!date.ask.isEmpty())
+    // 先问要整句重说的，再问只差一项的：免得补完一项才发现整句都不行。
+    if (!date.ask.isEmpty() && date.missing.isEmpty())
         return ask(date.ask);
     if (frequency)
         return ask(QStringLiteral("我一次只能设一个时间。请先说一个，比如\"早上八点\"，其余的再单独说。"));
-    if (!time.ask.isEmpty())
+    if (!time.ask.isEmpty() && !time.needPeriod)
         return ask(time.ask);
-    out.time = hhmm(time.hour, time.minute);
-    out.whenText = whenTextOf(date, time.hour, time.minute);
 
-    if (!takeDose(s, out.dose)) {
+    QRegularExpressionMatch vague;
+    const bool doseOk = takeDose(s, out.dose, vague);
+    if (!doseOk) {
         out.dose.clear();
-        return ask(QStringLiteral("吃多少我没听准。请只说一种药和一个数，比如\"吃一片降压药\"。"));
+        if (!vague.hasMatch())
+            return ask(QStringLiteral("吃多少我没听准。请只说一种药和一个数，比如\"吃一片降压药\"。"));
     }
 
     // 还有没用上的数字：说明有一部分没听懂，反问。单个"一"（"一起""量一量"）不算。
@@ -700,15 +732,93 @@ Result parse(const QString &text, const QString &today)
     // "降压药记得吃" → "吃降压药"
     static const QRegularExpression verbLast(QStringLiteral("^([^吃喝服]+)([吃喝])$"));
     title.replace(verbLast, QStringLiteral("\\2\\1"));
+    out.title = title;
+
+    if (!date.ask.isEmpty())
+        return ask(date.ask, date.missing, date.start, date.length);
+    if (time.needPeriod)
+        return ask(time.ask, QStringLiteral("period"), time.start, time.length);
+    out.time = hhmm(time.hour, time.minute);
+    out.whenText = whenTextOf(date, time.hour, time.minute);
+    if (!doseOk)
+        return ask(QStringLiteral("\"%1\"到底是多少？请只说一个数。").arg(vague.captured(0)),
+                   QStringLiteral("dose"), vague.capturedStart(), vague.capturedLength());
     if (title.isEmpty() || title.contains(RE_("^(?:吃|喝|服|服用|用|去|要)$")))
-        return ask(QStringLiteral("您想让我提醒什么事？请连时间一起再说一遍，比如\"早上八点提醒我吃降压药\"。"));
+        return ask(title.contains(RE_("^[吃喝服用]")) ? QStringLiteral("您要吃的是什么？")
+                                                      : QStringLiteral("您想让我提醒什么事？"),
+                   QStringLiteral("title"));
 
     out.ok = true;
-    out.title = title;
     out.confirmText = QStringLiteral("你是说%1提醒你%2%3，对吗？")
                           .arg(out.whenText, out.title,
                                out.dose.isEmpty() ? QString() : QStringLiteral("，%1").arg(out.dose));
     return out;
+}
+
+Result fillDraft(const Result &draft, const QString &answer, const QString &today)
+{
+    QString a = normalize(answer);
+    a.remove(RE_("^(?:嗯|哦|那就|那|就|是)+"));
+    a.remove(RE_("(?:吧|啊|呀|哦|呢|嘛|的)+$"));
+    if (a.isEmpty())
+        return Result();
+
+    // 每种缺项只认自己那一类回答，认不出就是答非所问。
+    QString piece;
+    QRegularExpressionMatch m;
+    if (draft.missing == QStringLiteral("period")) {
+        m = RE_("^(早上|早晨|上午|清晨|凌晨|中午|下午|傍晚|晚上|夜里|半夜|深夜|早|晚)(?:" CLOCK_ "|" COLON_ ")?$").match(a);
+        if (!m.hasMatch())
+            return Result();
+        QString word = m.captured(1);
+        const QString clock = a.mid(word.size());
+        if (word.size() == 1)
+            word += QStringLiteral("上");
+        piece = word + (clock.isEmpty() ? draft.draftText.mid(draft.slotStart, draft.slotLength) : clock);
+    } else if (draft.missing == QStringLiteral("weekday")) {
+        a.remove(RE_("^每个?"));
+        if (a == QStringLiteral("天"))
+            piece = QStringLiteral("每天");
+        else if (a.contains(RE_("^(?:" D_ " ?)+$")))
+            piece = QStringLiteral("每周") + a;
+        else if (a.contains(RE_("^" WEEK_ "(?:" D_ " ?)+(?:(?:和|跟|及|到|至|-)?" WEEK_ "?(?:" D_ " ?)+)*$")))
+            piece = QStringLiteral("每") + a;
+    } else if (draft.missing == QStringLiteral("monthday")) {
+        m = RE_("^(?:每个?月)?(" NUM_ ")[号日]?$").match(a);
+        if (m.hasMatch())
+            piece = QStringLiteral("每月%1号").arg(m.captured(1));
+    } else if (draft.missing == QStringLiteral("dose")) {
+        m = RE_("^[吃喝服用]?((?:半|[0-9]+(?:\\.[0-9]+)?|\\.[0-9]+|[0-9]+/[0-9]+|[零一二两三四五六七八九十百]+"
+                "|" N_ "+分之" N_ "+|" N_ "+点" N_ "+))(" UNIT_ "半?)?$").match(a);
+        if (m.hasMatch()) {
+            const QString old = draft.draftText.mid(draft.slotStart, draft.slotLength);
+            const QString unit = m.captured(2).isEmpty() ? RE_(UNIT_ "$").match(old).captured(0) : m.captured(2);
+            piece = m.captured(1) + unit;
+        }
+    } else if (draft.missing == QStringLiteral("title")) {
+        if (a.contains(RE_("^(?:不知道|不清楚|随便|好|对|行|没有|没什么|忘了)$|(?:吗|么|什么|谁|怎么样|意思)$")))
+            return Result();
+        a.remove(RE_("^(?:提醒我|叫我|让我)"));
+        // 原句已经有"吃"，回答又说"吃降压药"，别变成"吃吃降压药"。
+        if (!draft.title.isEmpty() && a.startsWith(draft.title))
+            a.remove(0, draft.title.size());
+        if (a.isEmpty())
+            return Result();
+    }
+
+    QString text = draft.draftText;
+    if (draft.missing == QStringLiteral("title"))
+        text += QLatin1Char(' ') + a;
+    else if (!piece.isEmpty())
+        text.replace(draft.slotStart, draft.slotLength, piece);
+    else
+        return Result();
+
+    const Result r = parse(text, today);
+    // 原句里要整句重说的问题早已先问过，所以这时再出现，就是这个回答带来的。
+    if (r.needsClarify && (r.missing.isEmpty() || r.missing == draft.missing))
+        return Result();
+    return r;
 }
 
 QVariantMap toMap(const Result &result, const QString &today)
@@ -724,6 +834,7 @@ QVariantMap toMap(const Result &result, const QString &today)
         { QStringLiteral("confirmText"), result.confirmText },
         { QStringLiteral("needsClarify"), result.needsClarify },
         { QStringLiteral("clarifyText"), result.clarifyText },
+        { QStringLiteral("missing"), result.missing },
     };
 
     // review 点名："明天早上八点"落成今天、"每周一"落成今天星期、"每月15号"落成今天日期。

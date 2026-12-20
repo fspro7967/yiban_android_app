@@ -18,6 +18,7 @@ Rectangle {
     // W1-5：确认态收口到 AssistantVM（C++ 状态机，可单测）。这里只显示，不自己存提案。
     // 提案、播报、10 秒超时、"不对"判断都在 AssistantVM 里，文字和语音下一句同一入口。
     readonly property var pendingPlan: AssistantVM.pendingPlan
+    property string askText: "" // 正在反问的那句话，完整显示在输入框上方
 
     function sendText() {
         const typed = chatInput.text.trim()
@@ -25,6 +26,7 @@ Rectangle {
             return
         chatInput.text = ""
         card.testText = ""
+        card.askText = ""
         // W1-5 等确认时下一句先交给确认流程：AssistantVM.ask() 内部会先判确认态，
         // "对/不对/无关话"都不会发给大模型（评审 B-6）。
         if (AssistantVM.confirmPending) {
@@ -42,10 +44,9 @@ Rectangle {
         if (proposal.ok) {
             // needsClarify（有一处没听准）只反问，proposePlan 不会进确认态。
             if (proposal.needsClarify === true) {
-                // 把原话放回输入框，改几个字就能重发；反问同时念出来。
-                chatInput.text = typed
-                Notify.info(proposal.clarifyText)
-                DeviceVM.speak(proposal.clarifyText, "manual")
+                // 只差一项时接着答就行；要整句重说的，把原话放回输入框改几个字重发。
+                if (!AssistantVM.draftPending)
+                    chatInput.text = typed
             }
             return
         }
@@ -80,6 +81,12 @@ Rectangle {
             card.testText = message
         }
 
+        // 有一处没听准：反问显示 + 播报。不用底部气泡：长句会被截断，还会挡住确认按钮。
+        function onPlanClarify(question) {
+            card.askText = question
+            DeviceVM.speak(question, "manual")
+        }
+
         // W1-5：提案弹出时大字显示 + 播报"您是说……对吗？"。tag 用 manual，
         // 夜间安静模式也放行（device_vm 只放行 manual/sos），老人能听见确认问题。
         function onPlanProposed(reply) {
@@ -93,6 +100,7 @@ Rectangle {
         }
 
         function onPlanCancelled(message) {
+            card.askText = ""
             DeviceVM.speak(message, "manual")
             Notify.info(message)
         }
@@ -236,6 +244,29 @@ Rectangle {
             theme: card.theme
             role: "body"
             text: "直接打字说话（建提醒、聊天都行）"
+        }
+
+        // 反问：只差一项时直接在下面回答，否则改好原话重发。
+        AppText {
+            objectName: "askText"
+            width: parent.width
+            visible: card.askText.length > 0
+            theme: card.theme
+            role: "heading"
+            color: card.theme.primary
+            text: card.askText
+            wrapMode: Text.WordWrap
+        }
+
+        AppButton {
+            objectName: "draftCancel"
+            width: parent.width
+            height: card.theme.touch
+            visible: AssistantVM.draftPending
+            theme: card.theme
+            text: "这条不设了"
+            kind: "secondary"
+            onClicked: AssistantVM.cancelDraft()
         }
 
         Field {

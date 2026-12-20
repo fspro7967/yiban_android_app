@@ -174,11 +174,17 @@ AssistantVM::AssistantVM(QObject *parent)
     , m_sender(new MsgSender(this))
     , m_confirmTimer(new QTimer(this))
     , m_crisisTimer(new QTimer(this))
+    , m_draftTimer(new QTimer(this))
 {
     // W1-5：10 秒没回应自动取消提案。单次触发，每次 proposePlan 重新 start。
     m_confirmTimer->setSingleShot(true);
     m_confirmTimer->setInterval(10000);
     connect(m_confirmTimer, &QTimer::timeout, this, &AssistantVM::onConfirmTimeout);
+
+    // 反问本身念完就要 5～8 秒，所以比确认的 10 秒长。
+    m_draftTimer->setSingleShot(true);
+    m_draftTimer->setInterval(30000);
+    connect(m_draftTimer, &QTimer::timeout, this, &AssistantVM::cancelDraft);
 
     // R-3：危机问句无人回答时，超时先重问一次，再超时自动进可取消的呼救倒计时。
     m_crisisTimer->setSingleShot(true);
@@ -255,13 +261,27 @@ QVariantMap AssistantVM::proposePlan(const QString &text)
     // 已经在等一次确认时，不覆盖旧提案（避免连发两句把前一个挤掉）。
     if (m_confirmPending)
         return m_pendingPlan;
+    // 正在等"要不要叫家人"的回答：这句要交给 ask()，不能插进来建计划。
+    if (m_crisisPending)
+        return {};
 
-    const QVariantMap proposal = parsePlanIntent(text);
-    // needsClarify（每周/每月没说清哪天）只能反问，不进入确认流程、不写库。
-    if (!proposal.value(QStringLiteral("ok")).toBool()
-        || proposal.value(QStringLiteral("needsClarify")).toBool())
+    return draftPending() ? answerDraft(text) : acceptPlan(PlanIntent::parse(text));
+}
+
+QVariantMap AssistantVM::acceptPlan(const PlanIntent::Result &result)
+{
+    const QVariantMap proposal = PlanIntent::toMap(result);
+    if (!result.ok)
         return proposal;
+    // needsClarify（有一处没听准）只能反问，不进入确认流程、不写库。
+    // 只差一项的留作草稿，下一句补上就行；其余的要整句重说。
+    if (result.needsClarify) {
+        setDraft(result.missing.isEmpty() ? PlanIntent::Result() : result);
+        emit planClarify(result.clarifyText);
+        return proposal;
+    }
 
+    setDraft({});
     m_pendingPlan = proposal;
     setConfirmPending(true);
     m_confirmTimer->start(); // 10 秒没回应自动取消
@@ -270,6 +290,64 @@ QVariantMap AssistantVM::proposePlan(const QString &text)
     const QString reply = proposal.value(QStringLiteral("confirmText")).toString();
     emit planProposed(reply);
     return proposal;
+}
+
+QVariantMap AssistantVM::answerDraft(const QString &answer)
+{
+    const QString said = cleanVerdict(answer);
+    static const QStringList giveUp {
+        QStringLiteral("不用"), QStringLiteral("不用了"), QStringLiteral("不要"), QStringLiteral("不要了"),
+        QStringLiteral("算了"), QStringLiteral("取消"), QStringLiteral("不需要"), QStringLiteral("没事"),
+        QStringLiteral("没事了"), QStringLiteral("不设了"), QStringLiteral("别设了"), QStringLiteral("不建了"),
+        QStringLiteral("不提醒了")
+    };
+    // ok=true 表示这句已在本地处理，调用方不要再发给大模型。
+    const QVariantMap handled { { QStringLiteral("ok"), true } };
+    if (giveUp.contains(said)) {
+        cancelDraft();
+        return handled;
+    }
+
+    const PlanIntent::Result fresh = PlanIntent::parse(answer);
+    if (fresh.ok && !fresh.needsClarify) // 说了完整的新提醒，用新的
+        return acceptPlan(fresh);
+    const PlanIntent::Result filled = PlanIntent::fillDraft(m_draft, answer);
+    if (filled.ok)
+        return acceptPlan(filled);
+    if (fresh.ok)                        // 新的一句，只是也没说全
+        return acceptPlan(fresh);
+
+    // 答非所问：重问一次，还不对就放弃，不猜。
+    if (!m_draftReasked) {
+        m_draftReasked = true;
+        m_draftTimer->start();
+        emit planClarify(m_draft.clarifyText);
+        return handled;
+    }
+    setDraft({});
+    emit planCancelled(QStringLiteral("我没听明白，这条先不设了。请把时间和事情一起再说一遍"));
+    return handled;
+}
+
+void AssistantVM::setDraft(const PlanIntent::Result &draft)
+{
+    const bool had = draftPending();
+    m_draft = draft;
+    m_draftReasked = false;
+    if (draftPending())
+        m_draftTimer->start();
+    else
+        m_draftTimer->stop();
+    if (had || draftPending())
+        emit draftChanged();
+}
+
+void AssistantVM::cancelDraft()
+{
+    if (!draftPending())
+        return;
+    setDraft({});
+    emit planCancelled(QStringLiteral("好的，这条提醒先不设了"));
 }
 
 void AssistantVM::confirmPlan()
@@ -448,6 +526,7 @@ void AssistantVM::ask(const QString &text)
         // 命中时先取消当前建计划提案，避免危机话被当成"对/好"写库（R-1）。
         if (m_confirmPending)
             cancelPlan();
+        setDraft({}); // 草稿直接作废，不出声，别盖住危机问句
         const CarePhrase::Phrase phrase = CarePhrase::forInput(
             question, AppCore::instance()->elderName(),
             !AppCore::instance()->caregiverPhone().isEmpty());
@@ -463,6 +542,12 @@ void AssistantVM::ask(const QString &text)
     // W1-5 等确认时，下一句交给确认流程判断（否定优先），绝不发给大模型。
     if (m_confirmPending) {
         handleConfirmAnswer(question);
+        return;
+    }
+
+    // 反问之后的下一句先用来补草稿，不发给大模型。
+    if (draftPending()) {
+        answerDraft(question);
         return;
     }
 

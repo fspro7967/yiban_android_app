@@ -1,5 +1,7 @@
 #pragma once
 
+#include "plan_intent.h"
+
 #include <QObject>
 #include <QString>
 #include <QVariantList>
@@ -49,6 +51,8 @@ class AssistantVM : public QObject
     // W1-5：正在等老人确认建计划提案。QML 据此显示大字确认卡并开始播报。
     Q_PROPERTY(bool confirmPending READ confirmPending NOTIFY confirmPendingChanged)
     // W1-5：当前待确认的提案（含 confirmText），点确认前绝不写库。
+    // 反问后还差一项的草稿：为真时下一句只用来补那一项。
+    Q_PROPERTY(bool draftPending READ draftPending NOTIFY draftChanged)
     Q_PROPERTY(QVariantMap pendingPlan READ pendingPlan NOTIFY pendingPlanChanged)
 
 public:
@@ -70,6 +74,7 @@ public:
     int sentRequestCount() const { return m_sentRequestCount; }
     bool confirmPending() const { return m_confirmPending; }
     QVariantMap pendingPlan() const { return m_pendingPlan; }
+    bool draftPending() const { return !m_draft.missing.isEmpty(); }
 
     // 保存并持久化；缺项或地址不是 http(s) 时返回 false 并发 commandRejected(bad_ai_config)。
     Q_INVOKABLE bool saveApiConfig(const QString &baseUrl, const QString &apiKey,
@@ -92,6 +97,8 @@ public:
     Q_INVOKABLE void confirmPlan();
     // W1-5：取消——清掉确认态、数据不变，发 planCancelled("好的，那就不改了")。
     Q_INVOKABLE void cancelPlan();
+    // 不补了：丢掉草稿，发 planCancelled。
+    Q_INVOKABLE void cancelDraft();
     // R-4：全局危机确认层的两个按钮，不经过文字判断直接决断。
     Q_INVOKABLE void confirmCrisis();   // 点"叫家人/打120" → 进呼救
     Q_INVOKABLE void cancelCrisis();    // 点"不用" → 取消
@@ -122,11 +129,14 @@ signals:
     // planProposed — 提案弹出，reply 是"您是说……对吗？"，App 据此大字显示 + 播报。
     // planConfirmed — 老人确认且已写库一次，message 用于播报"已设好……"。
     // planCancelled — 否定 / 超时 / 写库失败，message 用于播报"好的，那就不改了"。
+    // planClarify — 有一处没听准，question 用于显示 + 播报。draftPending 为真时下一句只补那一项。
+    void planClarify(const QString &question);
     void planProposed(const QString &reply);
     void planConfirmed(const QString &message);
     void planCancelled(const QString &message);
     void confirmPendingChanged();
     void pendingPlanChanged();
+    void draftChanged();
 
 private:
     friend class ::TestAssistantVm;
@@ -142,11 +152,16 @@ private:
     void onCrisisTimeout();              // R-3：无人回答的超时处理（重问→自动进倒计时）
     // W1-5：等确认时下一句先到这里判断（否定词优先），不写库就不发模型。
     void handleConfirmAnswer(const QString &answer);
+    // 把解析结果变成反问或待确认提案。
+    QVariantMap acceptPlan(const PlanIntent::Result &result);
+    QVariantMap answerDraft(const QString &answer);
+    void setDraft(const PlanIntent::Result &draft); // 传空 Result = 清掉
     void onConfirmTimeout();
 
     MsgSender *m_sender = nullptr;
     QTimer *m_confirmTimer = nullptr;   // W1-5：10 秒没回应自动取消
     QTimer *m_crisisTimer = nullptr;    // R-3：危机问句无人回答的超时追问
+    QTimer *m_draftTimer = nullptr;     // 反问后 30 秒没人答就作废
     bool m_busy = false;
     bool m_crisisPending = false;
     bool m_crisisAskedOnce = false;     // R-3：是否已经重问过一次
@@ -155,5 +170,7 @@ private:
     QString m_question;
     QString m_lastCrisisText;           // R-3：重问时复用的危机原话（不进记忆/不发模型）
     QVariantList m_memory;
+    PlanIntent::Result m_draft;          // 反问后的草稿，missing 为空表示没有
+    bool m_draftReasked = false;         // 答非所问只重问一次
     QVariantMap m_pendingPlan;           // W1-5：待确认提案，确认前绝不写库
 };
