@@ -12,22 +12,37 @@ private slots:
         QVERIFY(link.bound());
         QNetworkAccessManager net;
         net.setProxy(QNetworkProxy::NoProxy);
-        auto send = [&](QString path) {
+        qint64 elapsed = 0;
+        link.elapsedForTests = [&elapsed] { return elapsed; };
+        auto send = [&](QString path, bool post = false) {
             QNetworkRequest req(QUrl(QString("http://127.0.0.1:%1/home/").arg(link.testPort()) + path));
             req.setTransferTimeout(2000);
-            auto *reply = path == "display" ? net.get(req) : net.post(req, QByteArray("{}"));
+            req.setRawHeader("X-Board-Key", BOARD_PAIR_KEY);
+            auto *reply = !post ? net.get(req) : net.post(req, QByteArray("{}"));
             QEventLoop wait;
             connect(reply, &QNetworkReply::finished, &wait, &QEventLoop::quit);
             wait.exec();
             reply->deleteLater();
             return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         };
-        for (int i = 0; i < 20; ++i)
-            QCOMPARE(send("display"), 403);
-        QCOMPARE(send("presence"), 429);
-        QCOMPARE(send("ack"), 429);
-        QTest::qWait(1050);
-        QCOMPARE(send("display"), 403);
+        // Advance only monotonic time. A wall-clock limiter sees a single burst.
+        for (int i = 0; i < 25; ++i) {
+            QCOMPARE(send("display"), 200);
+            elapsed += 200;
+        }
+        elapsed += 1000;
+        QCOMPARE(send("unknown"), 404);
+        QCOMPARE(send("display", true), 404);
+        for (int i = 0; i < 18; ++i)
+            QCOMPARE(send("display"), 200);
+        QCOMPARE(send("presence", true), 429);
+        QCOMPARE(send("ack", true), 429);
+        QCOMPARE(send("unknown"), 429);
+        QCOMPARE(send("display", true), 429);
+        elapsed += 999;
+        QCOMPARE(send("display"), 429);
+        ++elapsed;
+        QCOMPARE(send("display"), 200);
     }
     void hotspot() {
         WifiLink link;

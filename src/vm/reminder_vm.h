@@ -38,6 +38,7 @@ public:
     QVariantList today() const;
     qint64 activeOccurrenceId() const;
     bool actionsLocked() const { return m_switchGuard.isActive(); }
+    Q_INVOKABLE void guardReminderActions();
     Q_INVOKABLE void confirmActive(qint64 id);
     Q_INVOKABLE void snoozeActive(qint64 id);
     QVariantMap current() const;

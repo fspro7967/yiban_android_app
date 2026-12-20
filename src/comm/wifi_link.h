@@ -33,6 +33,7 @@ public:
     int receivedCount() const { return receivedCountValue; }
     bool bound() const { return listener.isListening(); }
 #ifdef YIBAN_WIFI_TEST
+    std::function<qint64()> elapsedForTests;
     quint16 testPort() const { return listener.serverPort(); }
 #endif
     bool panelUp() const { return panelTimeout.isActive(); }

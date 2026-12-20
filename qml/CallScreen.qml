@@ -83,6 +83,8 @@ Item {
         }
     }
 
+    MouseArea { anchors.fill: parent }
+
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {

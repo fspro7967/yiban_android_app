@@ -107,6 +107,8 @@ private slots:
         tick(8);
         aligned(a);
         QVERIFY(!phone.actionsLocked());
+        QElapsedTimer guard;
+        guard.start();
         if (source == "board")
             QCOMPARE(request(press()), 200);
         else if (source == "snooze")
@@ -122,8 +124,24 @@ private slots:
             QCOMPARE(row(b).value("state").toString(), "notified");
         }
         QTRY_VERIFY_WITH_TIMEOUT(!phone.actionsLocked(), 1200);
+        QVERIFY(guard.elapsed() >= 2000);
         phone.confirmActive(b);
         QCOMPARE(row(b).value("state").toString(), "confirmed");
+    }
+    void returningFromCall() {
+        auto a = plan("A","08:00"), b = plan("B","08:00");
+        tick(8);
+        phone.guardReminderActions();
+        QTest::qWait(600);
+        phone.snoozeActive(a);
+        QCOMPARE(phone.activeOccurrenceId(), a);
+        QVERIFY(core->confirm(a)); // another device acts during the call
+        QTRY_VERIFY_WITH_TIMEOUT(!phone.actionsLocked(), 2600);
+        QCOMPARE(phone.activeOccurrenceId(), b);
+        phone.guardReminderActions();
+        phone.confirmActive(b);
+        QCOMPARE(phone.activeOccurrenceId(), b);
+        QVERIFY(phone.actionsLocked());
     }
     void reminderClockRollback() {
         QCOMPARE(request({}, true), 200);
