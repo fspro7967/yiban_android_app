@@ -53,7 +53,7 @@ Item {
             Layout.topMargin: page.theme.gapSmall
             theme: page.theme
             title: "权限检查"
-            subtitle: "保证提醒能响"
+            //subtitle: "保证提醒能响"
             showBack: true
             onBack: page.back()
         }
@@ -89,19 +89,19 @@ Item {
                     theme: page.theme
                     role: "heading"
                     color: page.missingCount === 0 ? page.theme.primaryInk : page.theme.amberInk
-                    text: page.missingCount === 0 ? "必需的权限都开好了"
-                        : "还有 " + page.missingCount + " 项必需的权限没开"
+                    text: page.missingCount === 0 ? "权限正常"
+                        : page.missingCount + "项权限异常"
                     wrapMode: Text.WordWrap
                 }
 
-                AppText {
+                /*AppText {
                     width: list.width
                     theme: page.theme
                     role: "label"
                     color: page.theme.inkSoft
                     text: "开完回到这里，两秒内会自动刷新。"
                     wrapMode: Text.WordWrap
-                }
+                }*/
 
                 Repeater {
                     model: page.diagnostics
@@ -149,7 +149,7 @@ Item {
                                 }
                             }
 
-                            AppText {
+                            /*AppText {
                                 width: parent.width
                                 visible: text !== ""
                                 theme: page.theme
@@ -157,7 +157,7 @@ Item {
                                 color: page.theme.inkSoft
                                 text: page.reasons[card.modelData.key] || ""
                                 wrapMode: Text.WordWrap
-                            }
+                            }*/
 
                             // 已开启的也留一个入口：看护人想关掉或核对时不用自己去设置里找。
                             AppButton {
@@ -178,7 +178,7 @@ Item {
                     theme: page.theme
                     role: "label"
                     color: page.theme.inkSoft
-                    text: "下面几项手机不让应用查询，请照着说明手动确认"
+                    text: "下面几项请照着说明手动确认"
                     wrapMode: Text.WordWrap
                 }
 

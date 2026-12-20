@@ -57,7 +57,7 @@ Item {
             Layout.topMargin: page.theme.gapSmall
             theme: page.theme
             title: "设置"
-            subtitle: "字大、声大"
+            //subtitle: "字大、声大"
             showBack: true
             onBack: page.back()
         }
@@ -153,14 +153,14 @@ Item {
                             }
                         }
 
-                        AppText {
+                        /*AppText {
                             width: parent.width
                             theme: page.theme
                             role: "label"
                             color: page.theme.inkSoft
-                            text: "选择后，所有页面的文字和按钮会一起变大。"
+                            text: ""
                             wrapMode: Text.WordWrap
-                        }
+                        }*/
                     }
                 }
 
@@ -190,7 +190,7 @@ Item {
                             width: parent.width
                             theme: page.theme
                             title: "语音播报"
-                            subtitle: "到点会读"
+                            subtitle: ""
                             checked: DeviceVM.voiceEnabled
                             onToggled: function (value) {
                                 DeviceVM.voiceEnabled = value
@@ -253,14 +253,14 @@ Item {
                             }
                         }
 
-                        AppText {
+                        /*AppText {
                             width: parent.width
                             theme: page.theme
                             role: "label"
                             color: page.theme.inkSoft
-                            text: "打开后显示陈奶奶的演示提醒和记录；关闭后回到你自己的数据。两边分开保存，互不影响。"
+                            text: ""
                             wrapMode: Text.WordWrap
-                        }
+                        }*/
                     }
                 }
 
@@ -428,7 +428,7 @@ Item {
                             text: "管理后台"
                         }
 
-                        AppText {
+                        /*AppText {
                             width: parent.width
                             theme: page.theme
                             role: "body"
@@ -444,7 +444,7 @@ Item {
                             color: page.theme.amberInk
                             text: "需要输入验证语，仅看护人可进入。"
                             wrapMode: Text.WordWrap
-                        }
+                        }*/
 
                         AppButton {
                             width: parent.width

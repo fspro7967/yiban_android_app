@@ -353,15 +353,15 @@ Item {
                             }
                         }
 
-                        AppText {
+                        /*AppText {
                             width: parent.width
                             theme: page.theme
                             role: "label"
                             font.pixelSize: page.theme.px(19)
                             color: page.theme.inkSoft
-                            text: "点一下就记下当前时间"
+                            text: ""
                             wrapMode: Text.WordWrap
-                        }
+                        }*/
                     }
                 }
 
@@ -396,13 +396,13 @@ Item {
                             }
                         }
 
-                        AppText {
+                        /*AppText {
                             width: parent.width
                             theme: page.theme
                             role: "body"
                             color: page.theme.inkSoft
-                            text: "点一下，记下刚刚的活动。"
-                        }
+                            text: ""
+                        }*/
 
                         RowLayout {
                             width: parent.width
@@ -453,7 +453,7 @@ Item {
                     }
                 }
 
-                Rectangle {
+                /*Rectangle {
                     width: list.width
                     height: summaryColumn.implicitHeight + page.theme.gap * 1.5
                     radius: page.theme.radiusSmall
@@ -475,7 +475,7 @@ Item {
                         }
 
                     }
-                }
+                }*/
             }
         }
     }

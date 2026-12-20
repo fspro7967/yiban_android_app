@@ -155,7 +155,7 @@ Item {
                 ? (ProfileVM.caregiverPhone.length > 0
                     ? "电话 " + ProfileVM.caregiverPhone + "，请保持手机畅通"
                     : "还没有设置紧急联系人，请先到设置里填写")
-                : "如果按错了，现在取消还来得及"
+                : ""
             wrapMode: Text.WordWrap
         }
 

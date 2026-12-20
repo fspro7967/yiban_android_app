@@ -169,7 +169,7 @@ Rectangle {
             theme: card.theme
             role: "label"
             color: card.theme.inkSoft
-            text: "填 OpenAI 兼容接口的地址，写到 /v1 为止，后面不要带 /chat/completions。"
+            text: "OpenAI格式"
             wrapMode: Text.Wrap
         }
 
