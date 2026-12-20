@@ -577,16 +577,6 @@ Item {
                             checked: page.allowLate
                             onToggled: function (value) { page.allowLate = value }
                         }
-
-                        /*AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "label"
-                            font.pixelSize: page.theme.px(19)
-                            color: page.theme.inkSoft
-                            text: ""
-                            wrapMode: Text.WordWrap
-                        }*/
                     }
                 }
 

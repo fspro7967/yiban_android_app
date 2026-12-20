@@ -353,15 +353,6 @@ Item {
                             }
                         }
 
-                        /*AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "label"
-                            font.pixelSize: page.theme.px(19)
-                            color: page.theme.inkSoft
-                            text: ""
-                            wrapMode: Text.WordWrap
-                        }*/
                     }
                 }
 
@@ -395,14 +386,6 @@ Item {
                                 text: RecordVM.activityMinutes + " 分钟"
                             }
                         }
-
-                        /*AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "body"
-                            color: page.theme.inkSoft
-                            text: ""
-                        }*/
 
                         RowLayout {
                             width: parent.width
@@ -453,29 +436,6 @@ Item {
                     }
                 }
 
-                /*Rectangle {
-                    width: list.width
-                    height: summaryColumn.implicitHeight + page.theme.gap * 1.5
-                    radius: page.theme.radiusSmall
-                    color: page.theme.primarySoft
-
-                    Column {
-                        id: summaryColumn
-                        width: parent.width - page.theme.gap * 2
-                        x: page.theme.gap
-                        y: page.theme.px(12)
-                        spacing: page.theme.px(4)
-
-                        AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "body"
-                            color: page.theme.primaryInk
-                            text: "今天的记录会用于本周统计。"
-                        }
-
-                    }
-                }*/
             }
         }
     }

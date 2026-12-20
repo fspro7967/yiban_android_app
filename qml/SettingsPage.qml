@@ -57,7 +57,6 @@ Item {
             Layout.topMargin: page.theme.gapSmall
             theme: page.theme
             title: "设置"
-            //subtitle: "字大、声大"
             showBack: true
             onBack: page.back()
         }
@@ -152,15 +151,6 @@ Item {
                                 wrapMode: Text.WordWrap
                             }
                         }
-
-                        /*AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "label"
-                            color: page.theme.inkSoft
-                            text: ""
-                            wrapMode: Text.WordWrap
-                        }*/
                     }
                 }
 
@@ -252,15 +242,6 @@ Item {
                                 DeviceVM.demoMode = value
                             }
                         }
-
-                        /*AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "label"
-                            color: page.theme.inkSoft
-                            text: ""
-                            wrapMode: Text.WordWrap
-                        }*/
                     }
                 }
 
@@ -427,24 +408,6 @@ Item {
                             role: "heading"
                             text: "管理后台"
                         }
-
-                        /*AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "body"
-                            color: page.theme.inkSoft
-                            text: "紧急联系人、网络地址和同步设置。"
-                            wrapMode: Text.WordWrap
-                        }
-
-                        AppText {
-                            width: parent.width
-                            theme: page.theme
-                            role: "label"
-                            color: page.theme.amberInk
-                            text: "需要输入验证语，仅看护人可进入。"
-                            wrapMode: Text.WordWrap
-                        }*/
 
                         AppButton {
                             width: parent.width

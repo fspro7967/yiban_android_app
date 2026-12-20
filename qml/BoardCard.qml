@@ -69,15 +69,6 @@ Rectangle {
             }
         }
 
-        /*AppText {
-            width: parent.width
-            theme: card.theme
-            role: "label"
-            color: card.theme.inkSoft
-            text: "外设板带人体雷达、灯板和确认键。提醒的声音仍然从手机或音箱出。"
-            wrapMode: Text.WordWrap
-        }*/
-
         // ---- 还没绑定：扫描并挑一台 ----
 
         AppButton {

@@ -53,7 +53,6 @@ Item {
             Layout.topMargin: page.theme.gapSmall
             theme: page.theme
             title: "权限检查"
-            //subtitle: "保证提醒能响"
             showBack: true
             onBack: page.back()
         }
@@ -93,15 +92,6 @@ Item {
                         : page.missingCount + "项权限异常"
                     wrapMode: Text.WordWrap
                 }
-
-                /*AppText {
-                    width: list.width
-                    theme: page.theme
-                    role: "label"
-                    color: page.theme.inkSoft
-                    text: "开完回到这里，两秒内会自动刷新。"
-                    wrapMode: Text.WordWrap
-                }*/
 
                 Repeater {
                     model: page.diagnostics
@@ -148,16 +138,6 @@ Item {
                                     text: card.ok ? "✅ 已开启" : "❌ 未开启"
                                 }
                             }
-
-                            /*AppText {
-                                width: parent.width
-                                visible: text !== ""
-                                theme: page.theme
-                                role: "label"
-                                color: page.theme.inkSoft
-                                text: page.reasons[card.modelData.key] || ""
-                                wrapMode: Text.WordWrap
-                            }*/
 
                             // 已开启的也留一个入口：看护人想关掉或核对时不用自己去设置里找。
                             AppButton {

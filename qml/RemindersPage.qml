@@ -456,18 +456,6 @@ Item {
                                 }
                             }
 
-                            /*AppText {
-                                width: parent.width
-                                theme: page.theme
-                                role: "label"
-                                font.pixelSize: page.theme.px(19)
-                                color: missedCard.canMakeUp ? page.theme.inkSoft : page.theme.dangerInk
-                                text: missedCard.canMakeUp
-                                    ? ""
-                                    : ""
-                                wrapMode: Text.WordWrap
-                            }*/
-
                             AppButton {
                                 visible: missedCard.canMakeUp
                                 width: parent.width
