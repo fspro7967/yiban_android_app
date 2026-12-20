@@ -1,0 +1,140 @@
+#include "app_core.h"
+#include "app_settings.h"
+#include "assistant_vm.h"
+#include <QQmlApplicationEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QtTest>
+
+// A known clickable layer immediately below each overlay avoids relying on
+// which HomePage control happens to be underneath at a given font size.
+class ClickProbe : public QQuickItem {
+public:
+    explicit ClickProbe(QQuickItem *overlay) : QQuickItem(overlay->parentItem()) {
+        setSize(overlay->size());
+        setAcceptedMouseButtons(Qt::LeftButton);
+    }
+    int presses = 0;
+    void mousePressEvent(QMouseEvent *event) override {
+        ++presses;
+        event->accept();
+    }
+};
+
+class OverlayTest : public QObject {
+    Q_OBJECT
+    QQmlApplicationEngine engine;
+    QQuickWindow *window = nullptr;
+    AppCore *core = nullptr;
+    QQuickItem *reminder = nullptr;
+    qint64 id = 0;
+
+    void checkBackground(QQuickItem *overlay) {
+        QVERIFY(overlay->isVisible());
+        ClickProbe probe(overlay);
+        const QPoint point = overlay->mapToScene(QPointF(6, 6)).toPoint();
+        probe.setZ(overlay->z() + 1);
+        QTest::mouseClick(window, Qt::LeftButton, {}, point);
+        QCOMPARE(probe.presses, 1);
+        probe.setZ(overlay->z() - 1);
+        QTest::mouseClick(window, Qt::LeftButton, {}, point);
+        QCOMPARE(probe.presses, 1);
+        QCOMPARE(core->activeOccurrenceId(), id);
+    }
+    static QQuickItem *button(QQuickItem *screen, const QString &label) {
+        for (auto *item : screen->findChildren<QQuickItem *>())
+            if (item->metaObject()->indexOfSignal("clicked()") >= 0
+                && item->property("text").toString() == label)
+                return item;
+        return nullptr;
+    }
+    void click(QQuickItem *item) {
+        QTest::mouseClick(window, Qt::LeftButton, {},
+                          item->mapToScene(item->boundingRect().center()).toPoint());
+    }
+
+private slots:
+    void initTestCase() {
+        AppSettings::instance()->setVoiceEnabled(false);
+        core = AppCore::instance();
+        const auto due = QDateTime(QDate(2026, 11, 20), QTime(8, 0));
+        core->setClockForTests(due.addSecs(-60).toMSecsSinceEpoch());
+        core->tickForTests();
+        core->setAutoReminders(true);
+        QVariantMap rule{{"kind", "daily"}, {"times", QStringList{"08:00"}}};
+        QVERIFY(core->createPlan({{"title", "A"}, {"rule", rule}}) > 0);
+
+        engine.loadFromModule("SmartGlasses", "Main");
+        QVERIFY(!engine.rootObjects().isEmpty());
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        reminder = window->findChild<QQuickItem *>("reminderScreen");
+        QVERIFY(reminder);
+        core->setClockForTests(due.toMSecsSinceEpoch());
+        core->tickForTests();
+        id = core->activeOccurrenceId();
+        QVERIFY(id > 0);
+        QTRY_VERIFY(reminder->isVisible());
+    }
+    void reminderBackground() {
+        checkBackground(reminder);
+    }
+    void returnToReminder_data() {
+        QTest::addColumn<QString>("screen");
+        QTest::addColumn<QString>("cancel");
+        QTest::newRow("call") << QString("callScreen") << QString("取消呼救");
+        QTest::newRow("crisis") << QString("crisisConfirm") << QString("不用，我没事");
+    }
+    void returnToReminder() {
+        QFETCH(QString, screen);
+        QFETCH(QString, cancel);
+        auto *overlay = window->findChild<QQuickItem *>(screen);
+        QVERIFY(overlay);
+        auto *snooze = button(reminder, "稍后 10 分钟再提醒");
+        QVERIFY(snooze);
+        QTRY_VERIFY(snooze->isEnabled());
+        if (screen == "callScreen") {
+            QVERIFY(QMetaObject::invokeMethod(overlay, "start"));
+        } else {
+            auto *assistant = engine.singletonInstance<AssistantVM *>("SmartGlasses", "AssistantVM");
+            QVERIFY(assistant);
+            assistant->ask("摔倒了，起不来");
+        }
+        QTRY_VERIFY(overlay->isVisible());
+        auto *dismiss = button(overlay, cancel);
+        QVERIFY(dismiss);
+        QTRY_VERIFY(dismiss->isVisible() && dismiss->width() > 0);
+        checkBackground(overlay);
+        click(dismiss);
+        QTRY_VERIFY(!overlay->isVisible() && reminder->isVisible());
+        QVERIFY(!snooze->isEnabled());
+        QTest::qWait(600);
+        QVERIFY(!snooze->isEnabled());
+        click(snooze);
+        QCOMPARE(core->activeOccurrenceId(), id);
+        QTRY_VERIFY_WITH_TIMEOUT(snooze->isEnabled(), 2000);
+    }
+    void snoozeAfterUnlock() {
+        auto *snooze = button(reminder, "稍后 10 分钟再提醒");
+        QVERIFY(snooze);
+        click(snooze);
+        QTRY_COMPARE(core->activeOccurrenceId(), 0);
+        QVERIFY(!reminder->isVisible());
+    }
+};
+
+int main(int argc, char **argv)
+{
+    QTemporaryDir dir;
+    if (!dir.isValid()) return 1;
+    qputenv("YIBAN_APP_DB", dir.filePath("overlay.sqlite").toUtf8());
+    QGuiApplication app(argc, argv);
+    QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName("OverlayTest");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+    OverlayTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+#include "tst_overlay.moc"
