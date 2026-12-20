@@ -225,13 +225,10 @@ DeviceVM::DeviceVM(QObject *parent)
                 VoiceVM::instance()->say(message, QStringLiteral("assistant"));
             });
 
-    // W3 / ADR-0001：呼救词本地命中 → 走和按钮同一条呼救入口（Main.qml 的 startSos()，
-    // 它有联系人检查 + 5 秒可取消倒计时），不再直接 sos(1)（审计 PR #18 A-1）。
-    // 冷却只在"上一次语音呼救真的拨出/发出短信"后 60 秒内生效；取消或失败不冷却。
+    // 呼救词走 Main.qml 的 startCrisisSos()，保留 5 秒可取消倒计时。
+    // 上次电话或短信请求获平台受理后冷却 60 秒，调系统时间不影响计时。
     connect(VoiceVM::instance(), &VoiceVM::sosWordHeard, this, [this](const QString &word) {
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (m_lastVoiceSosDelivered && m_lastVoiceSosAt > 0
-                && now - m_lastVoiceSosAt < 60000) {
+        if (m_voiceSosCooldown.isValid() && m_voiceSosCooldown.elapsed() < 60000) {
             AppCore::instance()->logOperation(
                 QStringLiteral("呼救"),
                 QStringLiteral("60 秒内重复的语音呼救「%1」，已忽略").arg(word));
@@ -241,8 +238,6 @@ DeviceVM::DeviceVM(QObject *parent)
         const bool hasContact = !AppCore::instance()->caregiverPhone().trimmed().isEmpty();
         m_voiceSosWord = word;
         m_pendingVoiceSos = true;
-        m_lastVoiceSosAt = now;
-        m_lastVoiceSosDelivered = false;   // 等 sos() 真的拨出/发短信才置 true
         // 兜底：如果 startSos() 因为倒计时已开等原因直接返回，15 秒后清掉来源标记，
         // 否则下一次按钮呼救的短信会写成"手机听到…喊救命"（审计第二轮 P1-4）。
         // 用成员定时器 restart，重新喊时不会被上一轮提前清掉（第三轮 S-4）。
@@ -1058,11 +1053,6 @@ void DeviceVM::sos(int level)
     const QString name = core->elderName().isEmpty() ? QStringLiteral("老人")
                                                      : core->elderName();
 
-    Platform::notify(9001, QStringLiteral("已通知家人"),
-                     QStringLiteral("正在联系 %1，并发送短信")
-                         .arg(phone.isEmpty() ? QStringLiteral("家人") : phone),
-                     false);
-
     bool dialed = false;
     bool smsed = false;
     if (!phone.isEmpty()) {
@@ -1087,20 +1077,23 @@ void DeviceVM::sos(int level)
         }
     }
 
-    if (fromVoice && (dialed || smsed)) {
-        // 只有**语音来源**且真的拨出/发了短信才进入 60 秒冷却（审计第二轮 P1-4：
-        // 按一次呼救键不该屏蔽之后 60 秒的真实语音呼救）
-        m_lastVoiceSosDelivered = true;
-    }
+    // 平台返回的是请求是否受理，无法据此判断电话接通或短信送达。
+    const bool started = dialed || smsed;
+    if (fromVoice && started)
+        m_voiceSosCooldown.start();
 
-    if (!dialed && !smsed) {
-        emit toast(QStringLiteral("没能联系上家人，请再按一次呼救，或直接拨打 120"));
-    } else if (!smsed) {
-        emit toast(QStringLiteral("已拨出电话；短信没发出去，请允许短信权限"));
-    } else if (!dialed) {
-        emit toast(QStringLiteral("已发出求助短信；电话没拨出，请允许电话权限"));
-    }
-
+    QString message;
+    if (!started)
+        message = QStringLiteral("电话和短信都未能发起，请重试或手动拨打 120");
+    else if (!smsed)
+        message = QStringLiteral("已请求拨号，短信未能发起");
+    else if (!dialed)
+        message = QStringLiteral("已提交短信请求，电话未能拨出");
+    else
+        message = QStringLiteral("已请求拨号并提交短信");
+    Platform::notify(9001, QStringLiteral("紧急呼救"), message, false);
+    emit sosAttemptResult(started, message);
+    emit toast(message);
     emit sosTriggered(level);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QObject>
 #include <QStringList>
@@ -154,6 +155,7 @@ signals:
     void demoModeChanged();
     void testingConnectionChanged();
     void sosTriggered(int level);
+    void sosAttemptResult(bool started, const QString &message);
     // 语音命中呼救词：交给 Main.qml 的 window.startSos()（有联系人检查 + 5 秒可取消倒计时），
     // 不直接 sos(1)。审计 PR #18 A-1。
     void voiceSosRequested(const QString &word);
@@ -210,8 +212,7 @@ private:
     quint64 m_voiceSession = 0;       // 语音确认会话号：超时兜底只停自己那一次（审计第二轮 P2-3）
     bool m_micGranted = false;        // 上一次刷新时的麦克风权限（从无到有时让 VoiceVM 重试开麦）
     QString m_lastVoiceFailure;       // 上次提示过的语音错误码（同错只弹一次）
-    qint64 m_lastVoiceSosAt = 0;      // 上一次语音呼救尝试的时间
-    bool m_lastVoiceSosDelivered = false; // 上一次语音呼救真的拨出/发了短信（冷却依据）
+    QElapsedTimer m_voiceSosCooldown; // 只有平台接受电话或短信请求才计时
     bool m_pendingVoiceSos = false;   // 这次 sos() 是语音触发的（决定短信文案）
     QTimer *m_pendingVoiceSosTimer = nullptr; // 15 秒清来源标记；重喊时重新计时（审计第三轮 S-4）
     QString m_voiceSosWord;           // 语音触发的呼救词（写进短信）

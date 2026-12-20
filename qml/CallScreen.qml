@@ -3,7 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 
-// 紧急呼救确认页：5 秒倒计时，期间可取消；倒计时结束显示“已通知家人”。
+// 紧急呼救确认页：5 秒倒计时，期间可取消；倒计时结束显示平台受理结果。
 // 没有紧急联系人时走 startEmergency()：倒计时结束打开系统拨号界面并填好 120，
 // 最后一下由老人自己按。App 不直接拨 120——两次没人答也会走到这里，可能是误报。
 Item {
@@ -12,11 +12,11 @@ Item {
     property Theme theme
     property bool active: false
     property int secondsLeft: 5
-    property bool sent: false
+    property bool sent: false // 倒计时已结束
+    property bool requestStarted: false
+    property string resultText: ""
     property bool emergency: false   // true = 打 120，false = 通知家人
     property bool dialerOpened: false
-
-    readonly property string caregiverLabel: ProfileVM.caregiverName.length > 0 ? ProfileVM.caregiverName : "家人"
 
     anchors.fill: parent
     visible: active
@@ -37,6 +37,8 @@ Item {
         dialerOpened = false
         secondsLeft = 5
         sent = false
+        requestStarted = false
+        resultText = ""
         active = true
         countdown.restart()
         DeviceVM.speak(spoken, "sos")
@@ -64,6 +66,17 @@ Item {
         closed()
     }
 
+    Connections {
+        target: DeviceVM
+        enabled: screen.active && !screen.emergency
+        function onSosAttemptResult(started, message) {
+            screen.requestStarted = started
+            screen.resultText = message
+            if (!started)
+                DeviceVM.speak(message, "sos")
+        }
+    }
+
     property Timer countdown: Timer {
         interval: 1000
         repeat: true
@@ -78,7 +91,6 @@ Item {
                     return
                 }
                 DeviceVM.sos(1)
-                Notify.info("已通知 " + screen.caregiverLabel)
             }
         }
     }
@@ -118,7 +130,7 @@ Item {
             wrapMode: Text.WordWrap
             text: screen.emergency
                 ? (screen.sent ? "请拨打 120" : "准备拨打 120")
-                : (screen.sent ? "呼救已发出" : "正在通知家人")
+                : (!screen.sent ? "正在通知家人" : screen.requestStarted ? "已发起求助" : "呼救未发出")
         }
 
         AppText {
@@ -141,7 +153,7 @@ Item {
             text: screen.emergency
                 ? (!screen.sent ? screen.secondsLeft + " 秒后打开拨号"
                     : screen.dialerOpened ? "在拨号界面按一下拨号键" : "没能打开拨号，请手动拨打")
-                : (screen.sent ? "已通知 " + screen.caregiverLabel
+                : (screen.sent ? screen.resultText
                     : screen.secondsLeft + " 秒后通知家人")
         }
 
@@ -153,7 +165,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             text: screen.sent && screen.emergency
                 ? "还没有设置紧急联系人，之后请到设置里填写"
-                : screen.sent
+                : screen.sent && screen.requestStarted
                 ? (ProfileVM.caregiverPhone.length > 0
                     ? "电话 " + ProfileVM.caregiverPhone + "，请保持手机畅通"
                     : "还没有设置紧急联系人，请先到设置里填写")

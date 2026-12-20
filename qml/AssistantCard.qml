@@ -88,6 +88,7 @@ Rectangle {
         }
 
         function onPlanProposed(reply) { card.askText = "" }
+        function onDialogInterrupted() { card.askText = "" }
         function onPlanCancelled(message) { card.askText = "" }
     }
 

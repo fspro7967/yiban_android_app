@@ -596,11 +596,7 @@ void AssistantVM::ask(const QString &text)
         return;
     }
     if (CarePhrase::isCrisis(question)) {
-        // 命中时先取消当前建计划提案，避免危机话被当成"对/好"写库（R-1）。
-        if (m_confirmPending)
-            cancelPlan();
-        setDraft({}); // 草稿直接作废，不出声，别盖住危机问句
-        m_doneChoices.clear();
+        interruptLocalDialog();
         const CarePhrase::Phrase phrase = CarePhrase::forInput(
             question, AppCore::instance()->elderName(),
             !AppCore::instance()->caregiverPhone().isEmpty());
@@ -926,13 +922,25 @@ void AssistantVM::cancelCrisis()
     resolveCrisis(-1); // 按钮直接取消，不过文字判断（R-4）
 }
 
+// 呼救优先。停掉旧确认和草稿计时器，不用 planCancelled 播报打断倒计时。
+void AssistantVM::interruptLocalDialog()
+{
+    m_confirmTimer->stop();
+    m_doneChoices.clear();
+    m_pendingPlan.clear();
+    setConfirmPending(false);
+    setDraft({});
+    emit dialogInterrupted();
+}
+
 void AssistantVM::endCrisisForSos()
 {
+    interruptLocalDialog();
     if (!m_crisisPending)
         return;
     setCrisisPending(false); // 同时停掉重问/自动呼救的计时
     AppCore::instance()->logOperation(
-        QStringLiteral("呼救"), QStringLiteral("等回答时又喊了呼救词，直接") + crisisNextStep());
+        QStringLiteral("呼救"), QStringLiteral("等待回答时已进入呼救，") + crisisNextStep());
 }
 
 void AssistantVM::reaskCrisis()

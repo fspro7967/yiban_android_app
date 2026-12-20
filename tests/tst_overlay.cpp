@@ -1,6 +1,7 @@
 #include "app_core.h"
 #include "app_settings.h"
 #include "assistant_vm.h"
+#include "device_vm.h"
 #include "voice_vm.h"
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
@@ -123,6 +124,59 @@ private slots:
         QTRY_COMPARE(core->activeOccurrenceId(), 0);
         QVERIFY(!reminder->isVisible());
     }
+    void sosInterruptsConfirmation_data() {
+        QTest::addColumn<bool>("voice");
+        QTest::newRow("voice") << true;
+        QTest::newRow("button") << false;
+    }
+    void sosInterruptsConfirmation() {
+        QFETCH(bool, voice);
+        core->setProfile("王奶奶", "小王", "13800000000");
+        auto *assistant = engine.singletonInstance<AssistantVM *>("SmartGlasses", "AssistantVM");
+        auto *call = window->findChild<QQuickItem *>("callScreen");
+        QVERIFY(assistant && call);
+        const int cups = core->waterCups();
+        assistant->ask("我喝了杯水");
+        QVERIFY(assistant->confirmPending());
+        QSignalSpy cancelled(assistant, &AssistantVM::planCancelled);
+        if (voice)
+            emit VoiceVM::instance()->sosWordHeard("救命救命");
+        else
+            QVERIFY(QMetaObject::invokeMethod(window, "startSos"));
+        QTRY_VERIFY(call->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(call, "cancel"));
+        const bool pending = assistant->confirmPending();
+        assistant->confirmPlan();
+        QVERIFY(!pending);
+        QCOMPARE(core->waterCups(), cups);
+        QVERIFY(cancelled.isEmpty());
+    }
+
+    void failedSosCanRetry() {
+        // Desktop platform stubs refuse both channels. Never exercise the emergency dialer.
+        core->setProfile("王奶奶", "小王", "13800000000");
+        auto *call = window->findChild<QQuickItem *>("callScreen");
+        auto *device = engine.singletonInstance<DeviceVM *>("SmartGlasses", "DeviceVM");
+        QVERIFY(call && device);
+        QSignalSpy status(device, &DeviceVM::sosAttemptResult);
+        QSignalSpy notices(device, &DeviceVM::toast);
+        emit VoiceVM::instance()->sosWordHeard("救命救命");
+        QTRY_VERIFY(call->isVisible());
+        QVERIFY(!call->property("emergency").toBool());
+        call->setProperty("secondsLeft", 1);
+        QTRY_COMPARE_WITH_TIMEOUT(status.size(), 1, 3000);
+        QVERIFY(!status.first().first().toBool());
+        QVERIFY(!call->property("requestStarted").toBool());
+        QVERIFY(call->property("resultText").toString().contains("未能发起"));
+        for (const auto &notice : notices)
+            QVERIFY(!notice.first().toString().contains("已通知"));
+        QVERIFY(QMetaObject::invokeMethod(call, "finish"));
+        emit VoiceVM::instance()->sosWordHeard("救命救命");
+        QTRY_VERIFY(call->isVisible());
+        QVERIFY(call->property("resultText").toString().isEmpty());
+        QVERIFY(QMetaObject::invokeMethod(call, "cancel"));
+    }
+
     // 喊"救命救命"：危机问句还在时也要看得见倒计时、能取消；没联系人时走 120。
     void voiceSos_data() {
         QTest::addColumn<QString>("phone");
