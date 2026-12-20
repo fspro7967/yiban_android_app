@@ -179,6 +179,15 @@ target_link_libraries(tst_kws PRIVATE Qt6::Core Qt6::Test)
 add_test(NAME kws_logic COMMAND tst_kws)
 set_tests_properties(kws_logic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+qt_add_executable(tst_board_ble tst_board_ble.cpp ../src/comm/ble_link.h
+    ../src/comm/device_link.cpp ../src/vm/app_core.cpp ../src/vm/board_vm.cpp)
+target_include_directories(tst_board_ble PRIVATE ../src/vm ../src/comm ../src/platform)
+target_compile_definitions(tst_board_ble PRIVATE YIBAN_NO_BLUETOOTH)
+target_link_libraries(tst_board_ble PRIVATE Qt6::Core Qt6::Qml Qt6::Sql Qt6::Test)
+add_test(NAME board_ble COMMAND tst_board_ble)
+set_tests_properties(board_ble PROPERTIES ENVIRONMENT
+    "YIBAN_APP_DB=${CMAKE_CURRENT_BINARY_DIR}/tst_board_ble.sqlite")
+
 if(YIBAN_WIFI_BOARD AND NOT TARGET Qt6::HttpServer)
     find_package(Qt6 QUIET COMPONENTS HttpServer)
 endif()

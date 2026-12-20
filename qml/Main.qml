@@ -238,7 +238,11 @@ ApplicationWindow {
     // 紧急呼救 5 秒确认
     Connections {
         target: callScreen
-        function onActiveChanged() { window.syncReminder() }
+        function onActiveChanged() {
+            if (!callScreen.active)
+                ReminderVM.guardReminderActions()
+            window.syncReminder()
+        }
     }
     CallScreen {
         id: callScreen

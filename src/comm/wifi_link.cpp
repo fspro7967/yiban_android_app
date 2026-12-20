@@ -16,7 +16,11 @@ QString revision() { return QUuid::createUuid().toString(QUuid::WithoutBraces); 
 // Share a sliding one-second budget across routes, independent of phone clock edits.
 bool WifiLink::allowRequest(const QHostAddress &source)
 {
+#ifdef YIBAN_WIFI_TEST
+    const qint64 now = elapsedForTests ? elapsedForTests() : requestClock.elapsed();
+#else
     const qint64 now = requestClock.elapsed();
+#endif
     const qint64 cutoff = now - 1000;
     if (!recentRequests.contains(source)) {
         recentRequests.removeIf([cutoff](auto it) { return it.value().back() <= cutoff; });
@@ -80,6 +84,11 @@ WifiLink::WifiLink(QObject *parent) : DeviceLink(parent)
     config.setMaximumBodySize(4096);
     requestClock.start();
     server.setConfiguration(config);
+    server.setMissingHandler(this, [this](const QHttpServerRequest &req,
+                                          QHttpServerResponder &responder) {
+        responder.write(allowRequest(req.remoteAddress()) ? Status::NotFound
+                                                         : Status::TooManyRequests);
+    });
     resetDisplay();
     for (auto *timer : {&timeout, &expiry, &radarTimeout, &panelTimeout, &blueTimeout}) timer->setSingleShot(true);
     connect(&panelTimeout, &QTimer::timeout, this, [this] { setDemo(false); });
