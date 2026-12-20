@@ -206,7 +206,7 @@ Item {
                                 if (VoiceVM.state === "preparing")
                                     return "正在准备唤醒词，稍等一下…"
                                 if (VoiceVM.state === "no_mic")
-                                    return "麦克风现在用不了（没授权或被别的应用占用）"
+                                    return "还没允许使用麦克风，需要先授权才能听"
                                 if (!VoiceVM.available)
                                     return "唤醒词暂时不可用，可以关掉再打开重试"
                                 return "正在本机听「小伴小伴」（唤醒词只在本机识别）"
