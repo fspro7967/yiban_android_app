@@ -94,10 +94,9 @@ VoiceVM::VoiceVM(VoiceEngine *engine, QObject *parent)
                 [this](Qt::ApplicationState state) {
                     if (state == Qt::ApplicationActive) {
                         m_bgTimer->stop();
-                        const bool wasBackground = m_inBackground;
                         m_inBackground = false;
-                        if (wasBackground)
-                            syncEngineState();
+                        // 回前台就重试一次：后台停的采集恢复，mic_silenced 后也能自愈
+                        syncEngineState();
                     } else {
                         m_bgTimer->start(15000);
                     }
@@ -384,6 +383,13 @@ void VoiceVM::handleSpeechFinished()
 void VoiceVM::handleEngineError(const QString &code, const QString &message)
 {
     if (code == QLatin1String("mic_lost") || code == QLatin1String("mic_unavailable")) {
+        stopListenServiceIfOn();
+        setState(QStringLiteral("no_mic"));
+    } else if (code == QLatin1String("mic_silenced")) {
+        // 连续全零：系统把麦克风静音了（别的应用占用/后台限制）。别再显示"正在听"：
+        // 停掉采集、清前台服务，回到 no_mic；用户回到 App / 重新打开开关时会重试（审计第三轮 n10）。
+        if (m_engine)
+            m_engine->stopListening();
         stopListenServiceIfOn();
         setState(QStringLiteral("no_mic"));
     }

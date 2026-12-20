@@ -67,6 +67,7 @@ private slots:
     void pauseIsCounted();
     void sosOnlyWholePhrase();
     void noMicState();
+    void micSilencedGoesNoMic();
 
 private:
     QTemporaryDir m_dir;
@@ -189,6 +190,25 @@ void TestVoiceVM::noMicState()
 
     // 麦克风恢复后 retry 能回到 listening
     engine->micOk = true;
+    vm->retryListening();
+    QCOMPARE(vm->state(), QStringLiteral("listening"));
+    QVERIFY(engine->listening);
+}
+
+void TestVoiceVM::micSilencedGoesNoMic()
+{
+    FakeEngine *engine = new FakeEngine;
+    QScopedPointer<VoiceVM> vm(VoiceVM::createForTest(engine));
+
+    vm->setEnabled(true);
+    QCOMPARE(vm->state(), QStringLiteral("listening"));
+
+    // 连续全零被系统静音：不能还显示"正在听"（审计第三轮 n10）
+    vm->handleEngineError(QStringLiteral("mic_silenced"), QStringLiteral("被测静音"));
+    QCOMPARE(vm->state(), QStringLiteral("no_mic"));
+    QVERIFY(!engine->listening);
+
+    // 用户回到 App / 重试后能恢复
     vm->retryListening();
     QCOMPARE(vm->state(), QStringLiteral("listening"));
     QVERIFY(engine->listening);
