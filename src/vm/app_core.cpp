@@ -736,6 +736,7 @@ void AppCore::rebuildTodayFrom(const QVariantList &source)
                 occ[QStringLiteral("escalationLevel")] = it->value(QStringLiteral("escalationLevel"));
                 // 暂停标记也要带过来，否则改一次计划就把"已暂停"重新变回待提醒。
                 occ[QStringLiteral("paused")] = it->value(QStringLiteral("paused"));
+                occ[QStringLiteral("quiet")] = it->value(QStringLiteral("quiet"));
             }
             m_occurrences.append(occ);
         }
@@ -1053,6 +1054,7 @@ void AppCore::fireDue(qint64 occurrenceId)
     QVariantMap occ = m_occurrences.at(index).toMap();
     occ[QStringLiteral("state")] = QStringLiteral("notified");
     occ[QStringLiteral("snoozeUntilTs")] = 0;
+    occ[QStringLiteral("quiet")] = false;
     // 升级链从这个时刻开始计时（不是 dueTs）：App 被杀一夜回来时，
     // 不能一睁眼就把 15 分钟前的提醒直接升级成打电话。
     occ[QStringLiteral("notifiedAtTs")] = m_nowMs;
@@ -1248,6 +1250,7 @@ bool AppCore::confirm(qint64 occurrenceId, QString *error)
     occ[QStringLiteral("snoozeUntilTs")] = 0;
     occ[QStringLiteral("escalationLevel")] = 0;
     occ[QStringLiteral("notifiedAtTs")] = 0;
+    occ[QStringLiteral("quiet")] = false;
     // 暂停期手动确认：这条算完成，不再算"已暂停"（否则 stats 里 confirmed 会是 0）。
     occ[QStringLiteral("paused")] = false;
     m_occurrences[index] = occ;
@@ -1293,6 +1296,7 @@ bool AppCore::snooze(qint64 occurrenceId, QString *error)
     occ[QStringLiteral("escalationLevel")] = 0;
     occ[QStringLiteral("notifiedAtTs")] = 0;
     occ[QStringLiteral("paused")] = false;
+    occ[QStringLiteral("quiet")] = false;
     m_occurrences[index] = occ;
     appendEvent(occurrenceId, QStringLiteral("snooze"), QString());
     logOperation(QStringLiteral("提醒"),
@@ -1316,8 +1320,25 @@ bool AppCore::undoOccurrence(qint64 occurrenceId, QString *error)
     QVariantMap occ = m_occurrences.at(index).toMap();
     const QString state = occ.value(QStringLiteral("state")).toString();
 
+    // 撤销"已完成"只是改回没做，不能当场弹全屏，所以按时间退回：
+    //   还没到点 → pending，到点照常提醒；
+    //   到点了、有效期内 → snoozed，记一次推迟，10 分钟后照常提醒、照常升级；
+    //     推迟次数已用满时不再加，但仍要再提醒一次，否则误点撤销后就没人管了；
+    //   有效期已过 → missed，能不能补做仍由计划决定。
+    // 暂停中不推迟也不判错过，退回 notified 后由下面的 applyPauseWindow 重新标暂停。
+    const qint64 now = clockNowMs();
+    const qint64 due = occ.value(QStringLiteral("dueTs")).toLongLong();
+    const qint64 deadline = due + occ.value(QStringLiteral("windowMin")).toLongLong() * 60 * 1000;
+    const bool undoConfirm = state == QStringLiteral("confirmed");
+
     QString next;
-    if (state == QStringLiteral("confirmed") || state == QStringLiteral("snoozed")
+    if (undoConfirm && now < due) {
+        next = QStringLiteral("pending");
+    } else if (undoConfirm && now > deadline && !paused()) {
+        next = QStringLiteral("missed");
+    } else if (undoConfirm && !paused()) {
+        next = QStringLiteral("snoozed");
+    } else if (undoConfirm || state == QStringLiteral("snoozed")
         || state == QStringLiteral("missed") || state == QStringLiteral("escalated")) {
         next = QStringLiteral("notified");
     } else if (state == QStringLiteral("notified")) {
@@ -1330,8 +1351,16 @@ bool AppCore::undoOccurrence(qint64 occurrenceId, QString *error)
 
     occ[QStringLiteral("state")] = next;
     occ[QStringLiteral("snoozeUntilTs")] = 0;
-    if (next == QStringLiteral("notified")) {
-        // 撤回确认后回到待确认：升级链从现在重新计时。
+    const int used = occ.value(QStringLiteral("snoozeCount")).toInt();
+    const bool countSnooze = next == QStringLiteral("snoozed") && used < kMaxSnooze;
+    if (next == QStringLiteral("snoozed"))
+        occ[QStringLiteral("snoozeUntilTs")] = now + kSnoozeMinutes * 60 * 1000;
+    if (countSnooze)
+        occ[QStringLiteral("snoozeCount")] = used + 1;
+    // quiet = 刚撤销过确认，同步时以本机状态为准；一直带到下次真正弹出（fireDue）、确认或推迟为止。
+    occ[QStringLiteral("quiet")] = undoConfirm;
+    if (next == QStringLiteral("notified") && !undoConfirm) {
+        // 撤回推迟/错过/升级后回到待确认：升级链从现在重新计时。
         occ[QStringLiteral("notifiedAtTs")] = m_nowMs;
         occ[QStringLiteral("escalationLevel")] = 1;
     } else {
@@ -1344,15 +1373,24 @@ bool AppCore::undoOccurrence(qint64 occurrenceId, QString *error)
     if (paused())
         applyPauseWindow();
     appendEvent(occurrenceId, QStringLiteral("undo"), QString());
+    // 云端收到 undo 会退回 notified，补一条 miss / snooze 让两边一致。
+    if (next == QStringLiteral("missed"))
+        appendEvent(occurrenceId, QStringLiteral("miss"), QStringLiteral("window_expired"));
+    else if (countSnooze)
+        appendEvent(occurrenceId, QStringLiteral("snooze"), QString());
     logOperation(QStringLiteral("提醒"),
                  QStringLiteral("撤销，恢复为%1：%2")
-                     .arg(next == QStringLiteral("pending") ? QStringLiteral("待提醒")
-                                                            : QStringLiteral("待确认"),
+                     .arg(next == QStringLiteral("pending")   ? QStringLiteral("待提醒")
+                          : next == QStringLiteral("missed")  ? QStringLiteral("已错过")
+                          : next == QStringLiteral("snoozed") ? QStringLiteral("推迟 %1 分钟").arg(kSnoozeMinutes)
+                                                              : QStringLiteral("待确认"),
                           occurrenceLabel(occ)));
 
     publishOccurrences();
     emit currentChanged();
-    emit toast(QStringLiteral("已撤销"));
+    emit toast(next == QStringLiteral("snoozed")
+                   ? QStringLiteral("已撤销，%1 分钟后再提醒").arg(kSnoozeMinutes)
+                   : QStringLiteral("已撤销"));
     return true;
 }
 
@@ -2648,6 +2686,10 @@ void AppCore::applyServerOccurrences(const QVariantList &serverOccurrences)
         // 服务端旧快照不能把它改回去（missed 是自动迁移，服从服务端）。
         if (localState == QStringLiteral("confirmed")
             || localState == QStringLiteral("escalated"))
+            continue;
+        // 云端对 undo 一律退回 notified，不看时间：本机刚撤销过的（quiet）以本机状态为准，
+        // 否则一同步，没到点的提醒会被当成"已提醒"弹出全屏。
+        if (serverState == QStringLiteral("notified") && local.value(QStringLiteral("quiet")).toBool())
             continue;
         if (serverState == localState
             && server.value(QStringLiteral("snoozeCount")).toInt()

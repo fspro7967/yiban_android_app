@@ -76,6 +76,11 @@ private slots:
     void snoozeDuringPauseSurvivesRebuild();
     void pauseExpiryReleasesWithinWindow();
     void undoDuringPauseStaysPaused();
+    // 撤销"已完成"不能弹全屏提醒
+    void undoConfirmNeverPops_data();
+    void undoConfirmNeverPops();
+    void undoConfirmAtSnoozeLimit();
+    void serverNotifiedDoesNotPopAfterUndo();
     // 第三轮 review 的第 1 条
     void pauseExpiryRefiresRingingReminder();
 };
@@ -424,6 +429,109 @@ void PauseTest::undoDuringPauseStaysPaused()
     core->tickForTests();
     QCOMPARE(occurrenceFor(planId).value(QStringLiteral("state")).toString(),
              QStringLiteral("notified"));
+}
+
+// 撤销"已完成"按时间退回：没到点 → 待提醒，有效期内 → 记一次推迟，过期 → 已错过。
+void PauseTest::undoConfirmNeverPops_data()
+{
+    QTest::addColumn<int>("minute"); // 9 点几分确认并撤销；提醒是 9:10，有效期 30 分钟
+    QTest::addColumn<QString>("state");
+    QTest::newRow("before due") << 5 << QStringLiteral("pending");
+    QTest::newRow("within window") << 20 << QStringLiteral("snoozed");
+    QTest::newRow("window over") << 50 << QStringLiteral("missed");
+}
+
+void PauseTest::undoConfirmNeverPops()
+{
+    QFETCH(int, minute);
+    QFETCH(QString, state);
+    AppCore *core = AppCore::instance();
+    const qint64 planId = core->createPlan(planAt(9, 10));
+    QVERIFY(planId > 0);
+    const qint64 occId = occurrenceFor(planId).value(QStringLiteral("occurrenceId")).toLongLong();
+    if (minute > 10) {
+        core->setClockForTests(at(9, 10));
+        core->tickForTests();
+        QCOMPARE(core->activeOccurrenceId(), occId);
+    }
+    core->setClockForTests(at(9, minute));
+    QVERIFY(core->confirm(occId));
+    QCOMPARE(core->activeOccurrenceId(), 0LL);
+
+    QSignalSpy active(core, &AppCore::activeOccurrenceChanged);
+    QSignalSpy due(core, &AppCore::reminderDue);
+    QSignalSpy escalation(core, &AppCore::escalationChanged);
+    QVERIFY(core->undoOccurrence(occId));
+    core->tickForTests();
+    QCOMPARE(occurrenceFor(planId).value(QStringLiteral("state")).toString(), state);
+    QVERIFY(occurrenceFor(planId).value(QStringLiteral("canConfirm")).toBool());
+
+    if (minute < 10) {
+        // 到点照常提醒
+        QCOMPARE(active.count(), 0);
+        core->setClockForTests(at(9, 10));
+        core->tickForTests();
+        QCOMPARE(due.count(), 1);
+        QCOMPARE(core->activeOccurrenceId(), occId);
+        return;
+    }
+    QCOMPARE(active.count(), 0);
+    QCOMPARE(due.count(), 0);
+    QCOMPARE(escalation.count(), 0);
+    if (minute > 40) {
+        QVERIFY(core->confirm(occId)); // 允许补做的仍可补做
+        return;
+    }
+    // 记一次推迟：10 分钟内不弹，到时照常提醒并重新走升级链。
+    QCOMPARE(occurrenceFor(planId).value(QStringLiteral("snoozeCount")).toInt(), 1);
+    QCOMPARE(core->pendingEvents().last().toMap().value(QStringLiteral("action")).toString(),
+             QStringLiteral("snooze"));
+    core->setClockForTests(at(9, 29));
+    core->tickForTests();
+    QCOMPARE(due.count(), 0);
+    core->setClockForTests(at(9, 30));
+    core->tickForTests();
+    QCOMPARE(due.count(), 1);
+    QCOMPARE(core->activeOccurrenceId(), occId);
+}
+
+// 推迟次数已用满时撤销：次数不超过 3，但 10 分钟后仍要再提醒一次。
+void PauseTest::undoConfirmAtSnoozeLimit()
+{
+    AppCore *core = AppCore::instance();
+    const qint64 planId = core->createPlan(planAt(9, 10));
+    QVERIFY(planId > 0);
+    const qint64 occId = occurrenceFor(planId).value(QStringLiteral("occurrenceId")).toLongLong();
+    for (int i = 0; i < 3; ++i)
+        QVERIFY(core->snooze(occId));
+    core->setClockForTests(at(9, 20));
+    QVERIFY(core->confirm(occId));
+    QVERIFY(core->undoOccurrence(occId));
+    QCOMPARE(core->activeOccurrenceId(), 0LL);
+    QCOMPARE(occurrenceFor(planId).value(QStringLiteral("snoozeCount")).toInt(), 3);
+    core->setClockForTests(at(9, 30));
+    core->tickForTests();
+    QCOMPARE(core->activeOccurrenceId(), occId);
+}
+
+// 云端把 undo 一律记成 notified：没到点时同步回来，不能把全屏提醒又弹出来。
+void PauseTest::serverNotifiedDoesNotPopAfterUndo()
+{
+    AppCore *core = AppCore::instance();
+    const qint64 planId = core->createPlan(planAt(9, 10));
+    QVERIFY(planId > 0);
+    const qint64 occId = occurrenceFor(planId).value(QStringLiteral("occurrenceId")).toLongLong();
+    QVERIFY(core->confirm(occId));
+    QVERIFY(core->undoOccurrence(occId));
+
+    core->applyServerOccurrences({ QVariantMap{
+        { QStringLiteral("occurrenceId"), occId },
+        { QStringLiteral("state"), QStringLiteral("notified") },
+        { QStringLiteral("snoozeCount"), 0 },
+        { QStringLiteral("snoozeUntilTs"), 0 } } });
+    QCOMPARE(occurrenceFor(planId).value(QStringLiteral("state")).toString(),
+             QStringLiteral("pending"));
+    QCOMPARE(core->activeOccurrenceId(), 0LL);
 }
 
 // 第三轮 1：已在响的提醒被暂停后，到期恢复要重新弹出，不能静默升级到通知家人

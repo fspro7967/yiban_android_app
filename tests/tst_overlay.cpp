@@ -50,6 +50,15 @@ class OverlayTest : public QObject {
                 return item;
         return nullptr;
     }
+    // Repeater 的行不在 QObject 父子树里，findChild 找不到，按可视树找。
+    static QQuickItem *visual(QQuickItem *root, const QString &name) {
+        if (root->objectName() == name)
+            return root;
+        for (auto *child : root->childItems())
+            if (auto *hit = visual(child, name))
+                return hit;
+        return nullptr;
+    }
     void click(QQuickItem *item) {
         QTest::mouseClick(window, Qt::LeftButton, {},
                           item->mapToScene(item->boundingRect().center()).toPoint());
@@ -64,7 +73,7 @@ private slots:
         core->tickForTests();
         core->setAutoReminders(true);
         QVariantMap rule{{"kind", "daily"}, {"times", QStringList{"08:00"}}};
-        QVERIFY(core->createPlan({{"title", "A"}, {"rule", rule}}) > 0);
+        QVERIFY(core->createPlan({{"title", "晨起喝水"}, {"rule", rule}}) > 0);
 
         engine.loadFromModule("SmartGlasses", "Main");
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -122,6 +131,41 @@ private slots:
         QVERIFY(snooze);
         click(snooze);
         QTRY_COMPARE(core->activeOccurrenceId(), 0);
+        QVERIFY(!reminder->isVisible());
+    }
+    // 提醒页"已完成"一行：有看得见的"管理"按钮；点"撤销"不弹全屏提醒。
+    void doneRowManageAndUndo() {
+        QVERIFY(core->confirm(id));
+        QVERIFY(QMetaObject::invokeMethod(window, "navigate", Q_ARG(QVariant, QString("reminders"))));
+        QQuickItem *manage = nullptr;
+        QTRY_VERIFY((manage = visual(window->contentItem(), "doneManage")) && manage->isVisible());
+        auto *sheet = window->findChild<QQuickItem *>("manageSheet");
+        auto *undo = visual(window->contentItem(), "doneUndo");
+        QVERIFY(sheet && undo);
+        QTest::qWait(500); // 等页面切换动画结束，坐标才稳定
+        // 三档字号下两个按钮都不重叠、不出屏
+        auto *theme = window->property("theme").value<QObject *>();
+        QVERIFY(theme);
+        const QVariant level = theme->property("scaleLevel");
+        for (int i = 2; i >= 0; --i) {
+            theme->setProperty("scaleLevel", i);
+            QTest::qWait(100);
+            const auto m = manage->mapRectToScene(manage->boundingRect());
+            const auto u = undo->mapRectToScene(undo->boundingRect());
+            QVERIFY(m.left() > 0 && m.right() <= u.left() && u.right() <= window->width());
+            if (const auto shot = qEnvironmentVariable("YIBAN_TEST_SHOT"); !shot.isEmpty())
+                window->grabWindow().save(shot.arg(i));
+        }
+        theme->setProperty("scaleLevel", level);
+        QTest::qWait(100);
+        click(manage);
+        QTRY_VERIFY(sheet->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(sheet, "close"));
+        QTRY_VERIFY(!sheet->isVisible());
+        click(undo);
+        QTRY_VERIFY(!visual(window->contentItem(), "doneUndo"));
+        QTest::qWait(300);
+        QCOMPARE(core->activeOccurrenceId(), 0);
         QVERIFY(!reminder->isVisible());
     }
     void sosInterruptsConfirmation_data() {

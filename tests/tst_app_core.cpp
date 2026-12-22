@@ -212,10 +212,9 @@ void FacadeCoreTest::confirmUndoTransition()
     QVERIFY(!core->confirm(id, &error));
     QCOMPARE(error, QStringLiteral("already_confirmed"));
 
+    // 还没到点：直接回到待提醒，不经过 notified（否则会立刻弹全屏）。
     QVERIFY(core->undoOccurrence(id, &error));
-    QCOMPARE(occurrenceForPlan(planId).value(QStringLiteral("state")).toString(),
-             QStringLiteral("notified"));
-    QVERIFY(core->undoOccurrence(id, &error));
+    QCOMPARE(core->activeOccurrenceId(), 0LL);
     QCOMPARE(occurrenceForPlan(planId).value(QStringLiteral("state")).toString(),
              QStringLiteral("pending"));
 
