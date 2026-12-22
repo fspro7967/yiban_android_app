@@ -496,10 +496,13 @@ Item {
 
                         Field {
                             id: serverToken
+                            objectName: "serverToken"
                             width: parent.width
                             theme: page.theme
                             label: "访问令牌（可选）"
-                            placeholder: "ses-… 配对码不可用时使用"
+                            // 保存后输入框会清空且不回显明文；已有令牌时用掩码占位，免得看起来像没存上。
+                            placeholder: DeviceVM.hasToken ? "•••••••• 已保存，粘贴可替换"
+                                                           : "ses-… 配对码不可用时使用"
                             echoMode: TextInput.Password
                             text: ""
                             fontSize: page.theme.fontLabel
