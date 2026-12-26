@@ -9,7 +9,7 @@
 //   * Android：KwsEngine（sherpa-onnx KeywordSpotter，只在用户打开开关时后台加载）；
 //   * 桌面 / 没有语音后端：NullEngine —— available() 一直 false，VoiceVM 的状态是
 //     unavailable，界面照常能画；
-//   * 唤醒后"听一句"走 `listenUtterance()`（KwsEngine 里切系统 SpeechRecognizer）。
+//   * 唤醒后"听一句"走 `listenUtterance()`（KwsEngine 里切到 LocalAsr，同样在本机识别）。
 //
 // 为什么单独抽一层：KWS/ASR 要跑在安卓上、要处理麦克风权限和前台服务，而 VoiceVM
 // 要的是"唤醒词出来了吗""这句话是什么"。把两者隔开，桌面构建和单测都不需要模型。
@@ -37,18 +37,25 @@ public:
     virtual bool startListening();
     virtual void stopListening();
 
-    // 唤醒后"听一句"：停下 KWS 采集，切到整句识别；结果经 utteranceDetected 送回。
-    // 桌面 NullEngine 是空操作。
-    virtual void listenUtterance();
+    // "听一句"：停下唤醒词监听，切到整句识别。noSpeechMs 内没人开口就算没听到。
+    // 恰好回一次 utteranceDetected（没听清是空串）或 utteranceUnavailable，除非中途 stopUtterance。
+    // 不要求 available()：没开唤醒词时，提醒页的"说话确认"也能用。桌面 NullEngine 是空操作。
+    virtual void listenUtterance(int noSpeechMs);
+    virtual void stopUtterance();
+    // 这个平台有没有整句识别（不查权限）；提前加载模型，免得第一次开口要等。
+    virtual bool canRecognize() const;
+    virtual void prepareRecognizer();
 
 signals:
     // 后端就绪状态变了（模型在后台加载完 / 加载失败）。VoiceVM 收到后刷新 state。
     void readyChanged();
     // 听到唤醒词
     void wakeWordDetected(const QString &word);
+    // "听一句"时开始说话了
+    void utteranceStarted();
     // 唤醒后识别出的一整句话
     void utteranceDetected(const QString &text);
-    // "听一句"起不来（没有识别服务、服务没权限、没网……）。"没听清"不算，仍走 utteranceDetected("")
+    // "听一句"起不来（模型加载失败、麦克风打不开……）。"没听清"不算，仍走 utteranceDetected("")
     void utteranceUnavailable(const QString &reason);
     // 听到呼救词（救命 / 救救我）
     void sosWordDetected(const QString &word);

@@ -321,7 +321,8 @@ Rectangle {
                     AppButton {
                         Layout.fillWidth: true
                         theme: card.theme
-                        text: card.pendingPlan.action ? "对，记下" : "对，创建"
+                        text: ({ "update_plan": "对，改掉", "delete_plan": "对，删掉", "create_plan": "对，创建" })[
+                                  card.pendingPlan.action] || (card.pendingPlan.action ? "对，记下" : "对，创建")
                         kind: "primary"
                         // W1-5：写库在 AssistantVM.confirmPlan()，幂等——连点只执行一次。
                         onClicked: AssistantVM.confirmPlan()
@@ -345,7 +346,7 @@ Rectangle {
             role: "label"
             color: card.theme.inkSoft
             wrapMode: Text.WordWrap
-            text: "最近对话：" + AssistantVM.memory.map(function (m) {
+            text: "最近对话：" + AssistantVM.memory.slice(-8).map(function (m) {
                 return (m.role === "agent" ? "颐伴：" : "我：") + m.text
             }).join("\n")
         }

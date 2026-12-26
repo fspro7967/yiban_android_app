@@ -146,7 +146,10 @@ void TestAg1Assistant::systemPromptIsElderCompanion()
     QVERIFY(prompt.contains(QStringLiteral("颐伴")));
     QVERIFY(prompt.contains(QStringLiteral("老人档案")));
     QVERIFY(prompt.contains(QStringLiteral("二次确认")));
+    QVERIFY(prompt.contains(QStringLiteral("更不能说「已经设好」"))); // 没建成的提醒不能嘴上答应
     QVERIFY(!prompt.contains(QStringLiteral("智能眼镜")));
+    QVERIFY(prompt.contains(QStringLiteral("不超过35个字")));        // 播报最多念 40 字，长了会截掉
+    QVERIFY(!prompt.contains(QStringLiteral("提案")));               // 它提的提案 App 不会执行
 
     sender.setProfileContext(QStringLiteral("姓名：张阿姨"));
     QVERIFY(sender.systemPrompt().contains(QStringLiteral("张阿姨")));
@@ -628,6 +631,10 @@ void TestAg1Assistant::askInsteadOfGuess_data()
     QTest::newRow("把早上八点的提醒改成九点") << QStringLiteral("把早上八点的提醒改成九点");
     QTest::newRow("早上八点吃药的闹钟删掉") << QStringLiteral("早上八点吃药的闹钟删掉");
     QTest::newRow("早上八点的提醒关掉") << QStringLiteral("早上八点的提醒关掉");
+    // 不是新建：听成新建会多出一条，旧的还在响
+    for (const char *t : { "降压药的提醒调到晚上八点", "把提醒我吃药的时间改到早上九点", "早上八点提醒我吃药那条删掉",
+                           "记得把降压药改到早上九点" })
+        QTest::newRow(t) << QString::fromUtf8(t);
 }
 
 void TestAg1Assistant::askInsteadOfGuess()

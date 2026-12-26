@@ -61,8 +61,7 @@ sha256 `426db2c6acfb51e02143aece67c45779fae699d961c7c26ccf6f1388fdeaa2df`）。
 
 ## 配套的 TTS 模型
 
-模型在 `android/assets/models/tts-vits-icefall-zh-aishell3/`，**随仓库提交**
-（与既有 whisper `model.bin` 的做法一致）。来源：
+模型在 `android/assets/models/tts-vits-icefall-zh-aishell3/`，**随仓库提交**。来源：
 
 `sherpa-onnx` release tag `tts-models` 的 `vits-icefall-zh-aishell3.tar.bz2`
 （31,559,701 B，sha256 `ab468db3a3308cdd861495e0db2f25d79418a0c00639f74944c7cdf5dd8c6ec1`）。

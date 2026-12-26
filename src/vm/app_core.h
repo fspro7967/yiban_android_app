@@ -84,6 +84,8 @@ public:
     int pendingPlanCount() const;
     // 事件里挂在"还没上传的计划"上的先不传：服务端没有那个 occurrence，会被拒收丢掉。
     QVariantList uploadableEvents() const;
+    // 永远传不出去的事件数：所属计划没到过服务端，又已被删除或拒收。留在日志里，但不算待上传。
+    int strandedEventCount() const;
     // POST 回执：本地号 → 服务端号；serverVersion 为 0 表示回执没带版本（按 1）。
     void markPlanCreated(qint64 localPlanId, qint64 serverPlanId, qint64 rev, qint64 serverVersion);
     // PATCH / DELETE 回执。
@@ -251,6 +253,8 @@ private:
     void applySnapshot(const DataSnapshot &data);
     void clearActive();
     void rebuildToday();
+    // 改计划前调：按钟点把今天的进度挪到新编号上。
+    void realignOccurrences(qint64 planId, const QVariantMap &newRule);
     void rebuildTodayFrom(const QVariantList &source);
     // 把某天 occurrence 的完成情况归档进 m_history（跨天或切换数据域时调用）。
     void archiveDay(const QDate &day, const QVariantList &occurrences);

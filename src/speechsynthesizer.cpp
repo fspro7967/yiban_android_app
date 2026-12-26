@@ -29,6 +29,16 @@ constexpr char kRuleFstNames[] = "phone.fst,date.fst,number.fst";
 // 后端线程数：留给 whisper 与界面一些余量（whisper 自己用 4 线程）。
 constexpr int kNumThreads = 2;
 
+// 发音人（0–173）。34 号节奏稳、起伏明显，吐字在候选里也算清楚；
+// 0 号几乎是最慢、最平的，听起来拖沓。备选 56、157（更平、更慢）。
+// 换人改这里即可，换完要实际听一遍，重点听"一片"。
+constexpr int kSpeakerId = 34;
+
+// 合成的随机程度。VITS 默认 0.667 / 0.8，同一句每次的快慢和句尾高低都不一样；
+// 降到这里基本稳定，起伏也没有变平。不要写 0：C API 会当成"没填"换回默认值。
+constexpr float kNoiseScale  = 0.333f;
+constexpr float kNoiseScaleW = 0.333f;
+
 // PCM 队列的排空节奏：每 20 ms 放出一批。
 constexpr int kDrainIntervalMs = 20;
 
@@ -47,7 +57,21 @@ struct GenerateCallContext {
     quint64 generationId = 0;
 };
 
+// B2-7：语速从持久化设置读（0.75/0.9/1.1 三档）；读不到时用 1.0（模型默认）。
+double speechSpeed()
+{
+    bool ok = false;
+    const double rate = QSettings().value(QStringLiteral("voice/rate"), 0.9).toDouble(&ok);
+    return ok ? qBound(0.5, rate, 2.0) : 1.0;
+}
+
 } // namespace
+
+QString SpeechSynthesizer::voiceTag()
+{
+    return QStringLiteral("%1/%2/%3/%4").arg(kSpeakerId).arg(kNoiseScale).arg(kNoiseScaleW)
+        .arg(speechSpeed());
+}
 
 SpeechSynthesizer::SpeechSynthesizer(QObject *parent)
     : QObject(parent)
@@ -110,8 +134,8 @@ bool SpeechSynthesizer::init(const QString &modelDir)
     config.model.vits.lexicon    = m_lexiconFile.constData();
     config.model.vits.tokens     = m_tokensFile.constData();
     config.model.vits.data_dir   = nullptr;    // 中文 VITS 不需要 espeak-ng-data
-    config.model.vits.noise_scale   = 0.667f;  // VITS 默认值
-    config.model.vits.noise_scale_w = 0.8f;
+    config.model.vits.noise_scale   = kNoiseScale;
+    config.model.vits.noise_scale_w = kNoiseScaleW;
     config.model.vits.length_scale  = 1.0f;    // 1.0 = 正常语速
     config.model.num_threads = kNumThreads;
     config.model.debug = 0;
@@ -361,17 +385,10 @@ void SpeechSynthesizer::generateInWorker(SpeechSynthesizer *self, QString senten
     if (self->m_tts && generationId > self->m_cancelUpTo.load()) {
         SherpaOnnxGenerationConfig cfg;
         std::memset(&cfg, 0, sizeof(cfg));
-        // B2-7：语速从持久化设置读（0.75/0.9/1.1 三档）。sherpa 的 speed 是倍率，
-        // 直接用端上语义；读不到时用 1.0（模型默认）。重排闹钟会重新渲染 WAV，
-        // 所以改语速后下一条提醒立即生效。
-        {
-            QSettings settings;
-            bool ok = false;
-            const double rate = settings.value(QStringLiteral("voice/rate"), 0.9).toDouble(&ok);
-            cfg.speed = static_cast<float>(ok ? qBound(0.5, rate, 2.0) : 1.0);
-        }
+        // sherpa 的 speed 是倍率。改语速会重排闹钟并重新合成，下一条提醒就生效。
+        cfg.speed = static_cast<float>(speechSpeed());
         cfg.silence_scale = 0.2f;   // 句间停顿，逐句播放时衔接更自然
-        cfg.sid = 0;                // 本模型 174 个发音人，固定用第 0 个
+        cfg.sid = kSpeakerId;
 
         const QByteArray utf8 = sentence.toUtf8();
 

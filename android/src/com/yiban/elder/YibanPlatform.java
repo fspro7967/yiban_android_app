@@ -16,14 +16,11 @@ import android.os.Build;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.speech.RecognitionListener;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.telephony.SmsManager;
 import android.util.Log;
 
-import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Locale;
 
 /**
@@ -55,6 +52,7 @@ public final class YibanPlatform {
     private static String sTtsPending;
     /** 引擎未就绪时暂存的待播文案的完成回调（见 speakText）。 */
     private static Runnable sTtsPendingDone;
+    private static boolean sTtsPendingFromAlarm;
     /** 最近一次开口的时刻（elapsedRealtime），用于去重：服务念过界面就不再念一遍。 */
     private static volatile long sSpokenAt = 0L;
     // B2-7：语速/音调由设置页持久化后下发；TTS 初始化晚于设置下发，所以存成静态字段。
@@ -62,21 +60,6 @@ public final class YibanPlatform {
     private static volatile float sSpeechPitch = 1.0f;
     private static volatile boolean sChineseVoiceMissing = false;
 
-    // B2-9：语音确认（ASR）。只用系统 SpeechRecognizer，不编译 Whisper。
-    // 无中文识别服务 / 无麦克风权限时 canListen() 返回 false，界面降级为按钮，不崩。
-    private static SpeechRecognizer sRecognizer;
-    private static volatile boolean sListening = false;
-    /** 一次识别只回传一次结果（onResults / onError / 超时 只认第一个）。 */
-    private static volatile boolean sVoiceResultSent = false;
-    // 每次开始识别递增：旧会话迟到的回调/超时不能影响新一轮（审计 PR #18 第二轮 P2-3）
-    private static volatile long sVoiceSession = 0;
-
-    /** C++ 侧 platform.cpp 注册的 native 回调：把识别到的原始文本送回主线程处理。 */
-    public static native void onVoiceResult(String text);
-    /** 系统识别起不来（没有服务 / 服务没权限 / 没网……），和"没听清"分开报。 */
-    public static native void onVoiceUnavailable(String reason);
-    // 这么久还没准备好收音，就当识别服务不可用。要明显短于 VoiceVM 的 8 秒待机超时
-    private static final int ASR_READY_TIMEOUT_MS = 4000;
     // AG2：通知栏「关闭」按钮 → C++ 关掉「叫一声就应」开关（ListenService 调）
     public static native void onListenStopRequested();
 
@@ -290,8 +273,9 @@ public final class YibanPlatform {
         return sTts != null;
     }
 
+    /** 界面 / 助手 / 呼救出声。正在放的闹钟录音会先停下，不叠在一起。 */
     public static void speakText(Context ctx, String text) {
-        speakText(ctx, text, null);
+        speakText(ctx, text, null, false);
     }
 
     /**
@@ -300,6 +284,10 @@ public final class YibanPlatform {
      * TTS 服务的工作线程，回调方注意线程安全。
      */
     public static void speakText(Context ctx, String text, Runnable onDone) {
+        speakText(ctx, text, onDone, true);
+    }
+
+    private static void speakText(Context ctx, String text, Runnable onDone, boolean fromAlarm) {
         if (text == null || text.trim().isEmpty()) {
             if (onDone != null) {
                 onDone.run();
@@ -317,6 +305,7 @@ public final class YibanPlatform {
             // 引擎还在初始化：记住最后一句，就绪后补播
             sTtsPending = text;
             sTtsPendingDone = onDone;
+            sTtsPendingFromAlarm = fromAlarm;
             return;
         }
         try {
@@ -339,6 +328,9 @@ public final class YibanPlatform {
                     }
                 }
             });
+            if (!fromAlarm) {
+                AlarmService.yieldToSpeech();
+            }
             sTts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null, "yiban");
             sSpokenAt = SystemClock.elapsedRealtime();
         } catch (Exception e) {
@@ -360,11 +352,33 @@ public final class YibanPlatform {
     }
 
     /**
-     * 由 AlarmService 在播放离线预渲染 WAV 后调用：播报走了"放音频"这条路，
-     * 没经过 sTts.speak，不记时间戳的话界面那边的去重就失效了。
+     * 由 AlarmService 调用：播报走了"放音频"这条路，没经过 sTts.speak，
+     * 不记时间戳的话界面那边的去重就失效了。响铃一开始就要先记一次——
+     * 录音要等 0.9 秒才放，提醒页常在这之前弹出来，会用系统 TTS 抢先念。
      */
     public static void noteSpoken() {
         sSpokenAt = SystemClock.elapsedRealtime();
+    }
+
+    /** 系统 TTS 此刻正在出声。不含"等引擎就绪"的那句：没有引擎的手机上它会一直等着。 */
+    static boolean isTtsSpeaking() {
+        try {
+            return sTts != null && sTtsReady && sTts.isSpeaking();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 还有话没念完（含引擎还在初始化、排队等着念的那句）。 */
+    public static boolean isSpeaking() {
+        if (sTtsPending != null) {
+            return true;
+        }
+        try {
+            return sTts != null && sTts.isSpeaking();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public static void stopSpeaking() {
@@ -453,178 +467,12 @@ public final class YibanPlatform {
                 final Runnable pendingDone = sTtsPendingDone;
                 sTtsPendingDone = null;
                 if (pending != null) {
-                    speakText(app, pending, pendingDone);
+                    speakText(app, pending, pendingDone, sTtsPendingFromAlarm);
                 }
             });
         } catch (Throwable t) {
             sTts = null;
             sTtsReady = false;
-        }
-    }
-
-    // ---------------------------------------------------------------- 语音确认（B2-9，ASR）
-
-    /**
-     * 有没有可用的中文语音识别。没麦克风权限、设备没有识别服务都返回 false，
-     * 界面据此把"按住说话"降级为普通按钮（提醒页照常可点）。
-     */
-    public static boolean canListen(Context ctx) {
-        if (ctx == null) return false;
-        try {
-            if (android.content.pm.PackageManager.PERMISSION_GRANTED
-                    != ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)) {
-                return false;
-            }
-            return SpeechRecognizer.isRecognitionAvailable(ctx);
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /**
-     * 启动一次"按住说话"识别。结果（或超时空串）只通过 onVoiceResult 回传一次，
-     * 意图判定交给 C++ 的 VoiceIntent，这里不碰业务。
-     */
-    public static synchronized void startListening(Context ctx) {
-        startListeningInternal(ctx, 3000);
-    }
-
-    /**
-     * AG2：唤醒后"听一句"用。和提醒确认走同一条识别，但超时更长
-     * （问一句话 3 秒太短）；结果由 C++ 侧按模式分流到 assistant 回调。
-     */
-    public static synchronized void startListeningForAssistant(Context ctx, int timeoutMs) {
-        startListeningInternal(ctx, timeoutMs <= 0 ? 8000 : timeoutMs);
-    }
-
-    private static synchronized void startListeningInternal(Context ctx, int timeoutMs) {
-        // SpeechRecognizer 只能在主线程创建/启动（Android 主线程检查）。Qt 侧如果不是从
-        // Android 主线程调过来，会抛异常并被下面的 catch 吞掉，表现为"永远没结果"。
-        // 审计 PR #18 §5：先保险兜到主线程，再走原逻辑。
-        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            final Context appCtx = ctx;
-            final int t = timeoutMs;
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(
-                    () -> startListeningInternal(appCtx, t));
-            return;
-        }
-        stopListeningLocked();
-        sVoiceResultSent = false;      // 必须在下面的检查之前复位，否则第二次起失败结果会被吞掉
-        if (ctx == null || !canListen(ctx)) {
-            // 提醒确认那条路仍收到空串（只提示"没听清"）；"听一句"会念出来。
-            fireVoiceUnavailable("没有识别服务或麦克风权限");
-            return;
-        }
-        final long session = ++sVoiceSession;
-        try {
-            final Context app = ctx.getApplicationContext();
-            final boolean[] ready = { false };      // 只在主线程读写
-            sRecognizer = SpeechRecognizer.createSpeechRecognizer(app);
-            sRecognizer.setRecognitionListener(new RecognitionListener() {
-                @Override public void onReadyForSpeech(android.os.Bundle params) {
-                    ready[0] = true;
-                    sListening = true;
-                }
-                @Override public void onBeginningOfSpeech() { ready[0] = true; }
-                @Override public void onRmsChanged(float rmsdB) { }
-                @Override public void onBufferReceived(byte[] buffer) { }
-                @Override public void onEndOfSpeech() { sListening = false; }
-                @Override public void onError(int error) {
-                    if (session != sVoiceSession) return;
-                    Log.w("YibanPlatform", "ASR error=" + error);
-                    if (error == SpeechRecognizer.ERROR_NO_MATCH
-                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        fireVoiceResult("");   // 认不出是常态，降级为按钮
-                    } else {
-                        fireVoiceUnavailable("错误码 " + error);
-                    }
-                }
-                @Override public void onResults(android.os.Bundle results) {
-                    if (session != sVoiceSession) return;
-                    ArrayList<String> matches = results.getStringArrayList(
-                            SpeechRecognizer.RESULTS_RECOGNITION);
-                    fireVoiceResult(matches == null || matches.isEmpty()
-                            ? "" : matches.get(0));
-                }
-                @Override public void onPartialResults(android.os.Bundle partial) { }
-                @Override public void onEvent(int eventType, android.os.Bundle params) { }
-            });
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
-            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
-            sRecognizer.startListening(intent);
-            // 有的识别服务既不报错也不开始收音（真机 12-20：默认服务没有麦克风权限），早点报出来。
-            if (timeoutMs > ASR_READY_TIMEOUT_MS) {
-                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                    if (session == sVoiceSession && !sVoiceResultSent && !ready[0]) {
-                        Log.w("YibanPlatform", "ASR not ready in " + ASR_READY_TIMEOUT_MS + "ms");
-                        fireVoiceUnavailable("识别服务没有响应");
-                    }
-                }, ASR_READY_TIMEOUT_MS);
-            }
-            // 超时没出结果就放弃，绝不把流程卡住（接口冻结清单规则 2）。
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                if (session == sVoiceSession && !sVoiceResultSent) {
-                    Log.w("YibanPlatform", "ASR timeout " + timeoutMs + "ms");
-                    fireVoiceResult("");
-                }
-            }, timeoutMs);
-        } catch (Throwable t) {
-            Log.w("YibanPlatform", "startListening failed: " + t);
-            fireVoiceUnavailable("启动失败");
-        }
-    }
-
-    /** 只回传一次结果，随后释放识别器，避免连点产生多次确认。 */
-    private static void fireVoiceResult(String text) {
-        if (sVoiceResultSent) return;
-        sVoiceResultSent = true;
-        sListening = false;
-        try {
-            onVoiceResult(text == null ? "" : text);
-        } catch (Throwable ignored) {
-            // native 回调还没注册（如桌面/dex 未加载）时静默，不影响按钮确认。
-        }
-        stopListeningLocked();
-    }
-
-    /** 和 fireVoiceResult 共用"只回传一次"：先释放识别器（让出麦克风）再通知。 */
-    private static void fireVoiceUnavailable(String reason) {
-        if (sVoiceResultSent) return;
-        sVoiceResultSent = true;
-        stopListeningLocked();
-        try {
-            onVoiceUnavailable(reason);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    public static synchronized void stopListening() {
-        // SpeechRecognizer 只能在主线程操作：和 start 一样先兜到主线程（审计第二轮 P2-5）
-        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(
-                    () -> stopListening());
-            return;
-        }
-        stopListeningLocked();
-    }
-
-    private static void stopListeningLocked() {
-        sListening = false;
-        sVoiceSession++;   // 让旧会话迟到的回调/超时失效
-        if (sRecognizer != null) {
-            try {
-                sRecognizer.stopListening();
-            } catch (Throwable ignored) {
-            }
-            try {
-                sRecognizer.destroy();
-            } catch (Throwable ignored) {
-            }
-            sRecognizer = null;
         }
     }
 
@@ -781,6 +629,12 @@ public final class YibanPlatform {
     /** 发通知；fullScreen=true 时锁屏也直接亮屏弹出全屏提醒。 */
     public static void showNotification(Context ctx, int id, String title, String text,
             boolean fullScreen) {
+        showNotification(ctx, id, title, text, fullScreen, false);
+    }
+
+    /** quiet=true：走无声通道，只留通知不出声。 */
+    public static void showNotification(Context ctx, int id, String title, String text,
+            boolean fullScreen, boolean quiet) {
         try {
             NotificationManager nm =
                     (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -790,7 +644,7 @@ public final class YibanPlatform {
             if (!hasPostNotifications(ctx)) {
                 return; // 没授权时 notify 也是静默丢弃，不如直接返回
             }
-            nm.notify(id, buildAlarmNotification(ctx, id, title, text, fullScreen));
+            nm.notify(id, buildAlarmNotification(ctx, id, title, text, fullScreen, quiet));
         } catch (Exception ignored) {
             // 个别 ROM 在权限被撤销的瞬间会抛 SecurityException；C++ 侧靠 DeviceVM.permissions 提示
         }
@@ -853,6 +707,11 @@ public final class YibanPlatform {
             return false;
         }
 
+        // 重新排了时间就允许再响：刚响过又把时间改到一两分钟后，不能被去重拦下
+        synchronized (sFiredAt) {
+            sFiredAt.remove(alarmId);
+        }
+
         PendingIntent fire = fireIntent(ctx, alarmId, title, text, silent, speak, audioPath);
         boolean exact = false;
         try {
@@ -896,10 +755,80 @@ public final class YibanPlatform {
     }
 
     public static void cancelAllAlarms(Context ctx) {
+        boolean kept = false;
         for (AlarmStore.Entry entry : AlarmStore.all(ctx)) {
+            if (isRetrying(entry.id)) {
+                kept = true; // 半秒后就要响的补发闹钟，重排时不能清掉
+                continue;
+            }
             cancelAlarm(ctx, entry.id);
         }
-        AlarmStore.clear(ctx);
+        if (!kept) {
+            AlarmStore.clear(ctx);
+        }
+    }
+
+    // ---- 到点只响一次：系统闹钟和 App 自己的每秒检查，谁先发现谁来响 ----
+
+    /** 同一条提醒在这段时间内只响一次。要短于"推迟"的 10 分钟。 */
+    private static final long FIRE_DEDUP_MS = 120_000L;
+    private static final long RETRY_DELAY_MS = 500L;
+    private static final long RETRY_KEEP_MS = 5_000L;
+    private static final HashMap<Long, Long> sFiredAt = new HashMap<>();
+    private static final HashMap<Long, Long> sRetryAt = new HashMap<>();
+
+    /** 抢到返回 true，由调用方去响；false 表示这一条刚响过。 */
+    static boolean claimFire(long id) {
+        final long now = SystemClock.elapsedRealtime();
+        synchronized (sFiredAt) {
+            Long last = sFiredAt.get(id);
+            if (last != null && now - last < FIRE_DEDUP_MS) {
+                return false;
+            }
+            sFiredAt.put(id, now);
+            return true;
+        }
+    }
+
+    private static boolean isRetrying(long id) {
+        synchronized (sFiredAt) {
+            Long at = sRetryAt.get(id);
+            return at != null && SystemClock.elapsedRealtime() - at < RETRY_KEEP_MS;
+        }
+    }
+
+    /**
+     * App 比系统闹钟先发现到点了：直接响，不等闹钟。铃声和播报都由 AlarmService 负责，
+     * 所以多条同时到点会排队念，推迟后再到点也一样会响。
+     */
+    public static void ringAlarmNow(Context ctx, long id, String title, String text,
+            boolean silent, boolean speak, String audioPath) {
+        cancelAlarm(ctx, id);
+        if (!claimFire(id)) {
+            return; // 系统闹钟已经响了
+        }
+        if (speak && !silent) {
+            noteSpoken(); // 先占住，提醒页随后弹出来就不再念一遍
+        }
+        if (AlarmReceiver.startAlarmService(ctx, id, title, text, silent, speak, audioPath)) {
+            return;
+        }
+        // Android 12+ 在后台不让直接起前台服务，但精确闹钟触发的可以：改由闹钟马上再响
+        synchronized (sFiredAt) {
+            sRetryAt.put(id, SystemClock.elapsedRealtime());
+        }
+        scheduleAlarm(ctx, id, System.currentTimeMillis() + RETRY_DELAY_MS,
+                title, text, silent, speak, audioPath);
+    }
+
+    /** 说话确认开始 / 结束：期间别的提醒先不出声，结束后接着念。 */
+    public static void holdAlarm(boolean on) {
+        AlarmService.hold(on);
+    }
+
+    /** 这条提醒已经处理了（完成 / 推迟 / 删除）：别再响，也别再念。 */
+    public static void dismissAlarm(long id) {
+        AlarmService.dismiss(id);
     }
 
     // ---------------------------------------------------------------- 呼救

@@ -30,6 +30,9 @@ struct Result {
     bool needsClarify = false;
     QString clarifyText;
 
+    // 想取消或修改已有的提醒：本地办不了，联网时交给大模型听懂（PlanTools）。
+    bool manage = false;
+
     // 只差一项时可以只补这一项，其余保留：
     //   period 早晚 / weekday 星期几 / monthday 几号 / title 什么事 / dose 剂量。
     // 空 = 要整句重说（两个时间、不支持的日期、取消修改等）。

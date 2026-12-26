@@ -135,6 +135,8 @@ SyncVM::SyncVM(QObject *parent)
     connect(&m_planTimer, &QTimer::timeout, this, &SyncVM::onPlanTimer);
     m_uploadBackoff.setSingleShot(true);
     connect(&m_uploadBackoff, &QTimer::timeout, this, &SyncVM::uploadPending);
+    m_alarmBackoff.setSingleShot(true);
+    connect(&m_alarmBackoff, &QTimer::timeout, this, &SyncVM::uploadPending);
     m_recordBackoff.setSingleShot(true);
     connect(&m_recordBackoff, &QTimer::timeout, this, &SyncVM::uploadRecords);
     m_planBackoff.setSingleShot(true);
@@ -213,10 +215,12 @@ void SyncVM::onOnlineChanged()
         return;
     // 刚恢复联网：断网期间攒下的退避没有意义，清掉立刻补传
     m_uploadBackoff.stop();
+    m_alarmBackoff.stop();
     m_recordBackoff.stop();
     m_planBackoff.stop();
     m_companionBackoff.stop();
     m_backoffMs = 0;
+    m_alarmBackoffMs = 0;
     m_recordBackoffMs = 0;
     m_planBackoffMs = 0;
     m_companionBackoffMs = 0;
@@ -227,8 +231,7 @@ void SyncVM::heartbeat()
 {
     if (!m_planBackoff.isActive())
         uploadPlans();
-    if (!m_uploadBackoff.isActive())
-        uploadPending();
+    uploadPending(); // 退避在里面分别判断（呼救告警和普通事件各算各的）
     if (!m_recordBackoff.isActive())
         uploadRecords();
     if (!m_recordBackoff.isActive())
@@ -267,7 +270,8 @@ int SyncVM::pendingCount() const
     return AppCore::instance()->pendingEvents().size()
         + AppCore::instance()->pendingRecordCount()
         + AppCore::instance()->pendingDeleteRecordCount()
-        + AppCore::instance()->pendingPlanCount();
+        + AppCore::instance()->pendingPlanCount()
+        - AppCore::instance()->strandedEventCount(); // 传不出去的不算，否则数字永远降不下来
 }
 
 bool SyncVM::canSync() const
@@ -292,13 +296,22 @@ void SyncVM::retrySync()
                              QStringLiteral("还没有服务器令牌，请先配对或粘贴令牌"));
         return;
     }
-    AppCore::instance()->logOperation(
-        QStringLiteral("管理"),
-        QStringLiteral("手动同步：%1 条记录待上传").arg(pendingCount()));
+    AppCore *core = AppCore::instance();
+    const int stranded = core->strandedEventCount();
+    QString line = QStringLiteral("手动同步：%1 条待上传（提醒操作 %2、记录 %3、计划 %4）")
+                       .arg(pendingCount())
+                       .arg(core->pendingEvents().size() - stranded)
+                       .arg(core->pendingRecordCount() + core->pendingDeleteRecordCount())
+                       .arg(core->pendingPlanCount());
+    if (stranded > 0)
+        line += QStringLiteral("；另有 %1 条属于没上传就删除、或云端拒收的提醒，不再上传").arg(stranded);
+    core->logOperation(QStringLiteral("管理"), line);
     // 手动同步是用户明确要求的重试：跳过上一轮 rejected[retryable:true]
     // 或网络失败留下的退避，立刻再试一次。
     m_uploadBackoff.stop();
+    m_alarmBackoff.stop();
     m_backoffMs = 0;
+    m_alarmBackoffMs = 0;
     m_failed = false;
     emit syncChanged();
     cycle();
@@ -317,10 +330,6 @@ void SyncVM::cycle()
 
 void SyncVM::uploadPending()
 {
-    // 退避期间不重发：rejected[retryable:true] 和网络失败都走这条路，
-    // 否则 eventsChanged 会在同一轮事件循环里把 busy 事件立刻打回去。
-    if (m_uploadBackoff.isActive())
-        return;
     if (m_uploadReq || m_alarmReq || !canSync())
         return;
     // 挂在还没上传的计划上的事件先留着（服务端没有那个 occurrence）
@@ -331,11 +340,16 @@ void SyncVM::uploadPending()
     // SOS 呼救（occurrenceId=0 的 escalate）不带实例，/events 会因
     // occurrence_not_found 被拒；契约上它走 POST /v1/alarm。一次传一条，
     // ack 后 eventsChanged 会再次触发本函数处理剩余事件。
+    // 传失败的告警留着退避重试，期间普通事件照传：不能让一条告警堵住整个队列。
+    QJsonArray events;
     for (const QVariant &entry : pending) {
         const QVariantMap event = entry.toMap();
-        if (event.value(QStringLiteral("occurrenceId")).toLongLong() != 0)
+        if (event.value(QStringLiteral("occurrenceId")).toLongLong() != 0
+            || event.value(QStringLiteral("action")).toString() != QLatin1String("escalate")) {
+            events.append(eventToServer(event));
             continue;
-        if (event.value(QStringLiteral("action")).toString() != QLatin1String("escalate"))
+        }
+        if (m_alarmBackoff.isActive())
             continue;
 
         QJsonObject body;
@@ -350,9 +364,10 @@ void SyncVM::uploadPending()
         return;
     }
 
-    QJsonArray events;
-    for (const QVariant &entry : pending)
-        events.append(eventToServer(entry.toMap()));
+    // 退避期间不重发：rejected[retryable:true] 和网络失败都走这条路，
+    // 否则 eventsChanged 会在同一轮事件循环里把 busy 事件立刻打回去。
+    if (events.isEmpty() || m_uploadBackoff.isActive())
+        return;
 
     QJsonObject body;
     body.insert(QLatin1String("device_id"), AppSettings::instance()->deviceId());
@@ -412,6 +427,7 @@ void SyncVM::onRecordDeleteReply(int status, const QJsonObject &body)
         // 2xx 已删；404 服务端本来就没有这条，同样当成功（云组 C-4 契约）
         AppCore::instance()->markRecordDeleted(localId);
         m_recordBackoffMs = 0;
+        m_recordBackoff.stop();
         noteSuccess();
     } else if (status == 401) {
         onUnauthorized();
@@ -614,6 +630,7 @@ void SyncVM::onPlanReply(int status, const QJsonObject &body)
             core->markPlanSynced(planId, m_planRev, serverVersion);
         }
         m_planBackoffMs = 0;
+        m_planBackoff.stop();
         noteSuccess();
     } else if (status == 401) {
         onUnauthorized();
@@ -654,6 +671,7 @@ void SyncVM::onRecordReply(int status, const QJsonObject &body)
         }
         AppCore::instance()->markRecordSynced(localId, wasPatch ? 0 : serverId, m_recordRev);
         m_recordBackoffMs = 0;
+        m_recordBackoff.stop();
         noteSuccess();
     } else if (status == 401) {
         onUnauthorized();
@@ -689,10 +707,20 @@ void SyncVM::scheduleUploadRetry()
     m_uploadBackoff.start(m_backoffMs);
 }
 
+void SyncVM::scheduleAlarmRetry()
+{
+    m_alarmBackoffMs =
+        m_alarmBackoffMs <= 0 ? 1000 : qMin(kMaxBackoffMs, m_alarmBackoffMs * 2);
+    m_alarmBackoff.start(m_alarmBackoffMs);
+}
+
 void SyncVM::noteSuccess()
 {
     m_backoffMs = 0;
-    m_failed = false;
+    // 还有上传在退避时不算恢复：拉取成功不能把"没传上去"盖成正常，
+    // 否则首页显示一切正常，待上传数字却一直不动。
+    m_failed = m_uploadBackoff.isActive() || m_alarmBackoff.isActive()
+        || m_recordBackoff.isActive() || m_planBackoff.isActive();
     AppSettings::instance()->setLastSyncTs(QDateTime::currentMSecsSinceEpoch());
     emit syncChanged();
 }
@@ -735,12 +763,15 @@ void SyncVM::onReply(quint64 requestId, int status, const QJsonObject &body)
                     { QStringLiteral("serverSeq"), seq > 0 ? seq : 1 },
                 },
             });
+            m_alarmBackoffMs = 0;
+            m_alarmBackoff.stop();
             noteSuccess();
         } else if (status == 401) {
             onUnauthorized();
         } else {
             m_failed = true;
-            scheduleUploadRetry();
+            scheduleAlarmRetry();
+            uploadPending(); // 告警在退避，先把排在后面的普通事件传掉
         }
         emit syncChanged();
         return;
@@ -876,7 +907,7 @@ void SyncVM::onFailed(quint64 requestId, const QString &code)
         m_alarmReq = 0;
         m_alarmEventId.clear();
         m_failed = true;
-        scheduleUploadRetry();
+        scheduleAlarmRetry();
         emit syncChanged();
         return;
     }

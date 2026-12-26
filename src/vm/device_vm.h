@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
+#include <QSet>
 #include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
@@ -46,7 +48,7 @@ class DeviceVM : public QObject
     // 离线中文发音人；空列表 + chineseVoiceMissing=true 时提示用户装中文 TTS 引擎。
     Q_PROPERTY(QStringList chineseVoices READ chineseVoices NOTIFY voiceChanged)
     Q_PROPERTY(bool chineseVoiceMissing READ chineseVoiceMissing NOTIFY voiceChanged)
-    // B2-9：是否正在听用户说话，以及设备能不能做语音确认（无麦克风/无识别服务时为 false）。
+    // B2-9：是否正在听用户说话，以及设备能不能做语音确认（没有麦克风权限、桌面版时为 false）。
     Q_PROPERTY(bool voiceListening READ voiceListening NOTIFY voiceListeningChanged)
     Q_PROPERTY(bool voiceAvailable READ voiceAvailable NOTIFY voiceChanged)
     // 夜间安静此刻是否生效（开关打开且处于 22:00–07:00），设置页和提醒页据此提示。
@@ -89,7 +91,7 @@ public:
     void setSpeechPitch(double pitch);
     QStringList chineseVoices() const;
     bool chineseVoiceMissing() const;
-    // B2-9：语音确认状态。voiceAvailable 每次读都现查权限/识别服务，桌面恒 false。
+    // B2-9：语音确认状态。voiceAvailable 每次读都现查权限，桌面恒 false。
     bool voiceListening() const { return m_voiceListening; }
     bool voiceAvailable() const;
 
@@ -173,6 +175,7 @@ private:
     void refreshToken();         // SyncVM 遇 401 会直接清令牌，这里跟着刷新 hasToken
     void finishTest(bool ok, const QString &message);
     void rescheduleAlarms();     // 按今天的 occurrence 重排精确闹钟
+    void dismissHandledAlarms();
     void onReminderDue(const QVariantMap &occurrence);
     void handlePairReply(quint64 requestId, int status, const QJsonObject &body);
     void handlePairFailed(quint64 requestId, const QString &code);
@@ -184,8 +187,11 @@ private:
     QTextToSpeech *m_tts = nullptr;   // 仅桌面用：Android 上走系统 TTS（Platform::speak）
     QTimer *m_tickTimer = nullptr;
     QTimer *m_speakTimer = nullptr;  // 估算播报时长，用来把 speaking 复位
+    QElapsedTimer m_speakClock;      // 本次播报开始了多久，等系统念完时的上限用
     HttpClient *m_http = nullptr;
     AlarmTtsRenderer *m_alarmTts = nullptr; // Android：离线 TTS 预渲染到点播报 WAV
+    QHash<qint64, qint64> m_alarmDue;       // 还没到点的提醒 → 该响的时刻（推迟的按推迟后算）
+    QSet<qint64> m_ringing;                 // 已到点、还没处理的提醒，处理后要停铃
 
     QStringList m_permissionCache;
     QVariantList m_permissionDiagnostics;
@@ -209,7 +215,7 @@ private:
     bool m_speaking = false;
     qint64 m_voiceOccurrenceId = 0;  // B2-9：这次语音确认针对的提醒
     bool m_voiceListening = false;
-    quint64 m_voiceSession = 0;       // 语音确认会话号：超时兜底只停自己那一次（审计第二轮 P2-3）
+    bool m_askingByVoice = false;     // 正在把听到的一句交给助手（区分打字问的）
     bool m_micGranted = false;        // 上一次刷新时的麦克风权限（从无到有时让 VoiceVM 重试开麦）
     QString m_lastVoiceFailure;       // 上次提示过的语音错误码（同错只弹一次）
     QElapsedTimer m_voiceSosCooldown; // 只有平台接受电话或短信请求才计时

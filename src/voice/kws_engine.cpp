@@ -2,10 +2,12 @@
 
 #include "assetextractor.h"
 #include "kws_logic.h"
+#include "local_asr.h"
 #include "platform.h"
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -20,6 +22,7 @@
 #include <QtConcurrent>
 
 #include <cstring>
+#include <utility>
 
 #if defined(Q_OS_ANDROID)
 #include <jni.h>
@@ -34,6 +37,7 @@ constexpr int kSampleRate = 16000;
 
 // 与 android/assets/models/ 下的目录同名：assets:/models/kws-... → 私有目录同名
 constexpr char kAssetDirName[] = "kws-zipformer-wenetspeech-3.3M";
+constexpr char kAsrDirName[] = "asr-zipformer-ctc-small-zh-2025-07-16";
 
 // 官方包里的文件名带训练后缀，直接用原名，省掉一步人工改名。
 // assets:/ 引擎不能列目录，清单必须显式给出（AssetExtractor 也要求）。
@@ -89,30 +93,17 @@ KwsEngine::KwsEngine(QObject *parent)
 {
     // 注意：这里不设置 g_current。init 成功后才登记（审计 P0-2），
     // 否则一个失败/未初始化的实例会抢走 JNI 回调。
-#if defined(Q_OS_ANDROID)
-    // 唤醒后"听一句"的结果：平台层按模式回调到这里，不覆盖提醒确认的监听器
-    Platform::setAssistantVoiceResultListener([this](const QString &text) {
-        emit utteranceDetected(text);
-    });
-    Platform::setAssistantVoiceUnavailableListener([this](const QString &reason) {
-        emit utteranceUnavailable(reason);
-    });
-#endif
 }
 
 KwsEngine::~KwsEngine()
 {
-#if defined(Q_OS_ANDROID)
-    // 平台层还存着指向 this 的 assistant 监听器，先摘掉，避免之后回调到已析构的对象
-    Platform::setAssistantVoiceResultListener(nullptr);
-    Platform::setAssistantVoiceUnavailableListener(nullptr);
-#endif
     // 后台加载还在跑就先等它结束：worker 抓着 this，提前销毁会 UAF。
     if (m_initializing && m_initFuture.isRunning())
         m_initFuture.waitForFinished();
 
     // 先停采集：采集线程可能正等着 g_mutex，必须先让它退出再拿锁，否则死锁。
     stopListening();
+    stopUtterance();
 
     QMutexLocker lock(&g_mutex);
     if (g_current == this)
@@ -266,6 +257,7 @@ void KwsEngine::prepare()
 {
     // 用户打开开关时才真正加载（审计 PR #18 B-2）
     initAsync();
+    prepareRecognizer();
 }
 
 bool KwsEngine::preparing() const
@@ -283,8 +275,9 @@ bool KwsEngine::startListening()
     m_shouldListen = true;
     if (!m_ready)
         return false;      // 还没准备好：不当成"在听"（审计 A-2）
-    if (m_listening)
+    if (m_mode == Mode::Wake)
         return true;
+    stopUtterance();
 
     // 真正开麦：AudioRecord 在 Java 侧，由 Platform 层统一切过去（没有权限/被占用返回 false）
     if (!Platform::startAudioCapture()) {
@@ -293,7 +286,7 @@ bool KwsEngine::startListening()
                            QStringLiteral("麦克风打不开，唤醒词暂时听不到"));
         return false;
     }
-    m_listening = true;
+    m_mode = Mode::Wake;
     qInfo().noquote() << "kws: 开始监听";
     return true;
 }
@@ -301,9 +294,9 @@ bool KwsEngine::startListening()
 void KwsEngine::stopListening()
 {
     m_shouldListen = false;
-    if (m_listening) {
+    if (m_mode == Mode::Wake) {     // "听一句"占着麦克风时不动它，那边由 stopUtterance 停
         Platform::stopAudioCapture();
-        m_listening = false;
+        m_mode = Mode::Idle;
         qInfo().noquote() << "kws: 停止监听";
     }
     if (!m_ready)
@@ -319,16 +312,21 @@ void KwsEngine::handleCaptureStopped()
 {
     // 采集线程不是被 stop() 停掉的（麦克风被占用、设备出错、权限被撤销）：
     // 先清标志，2 秒后重试一次；重试也失败才告诉 VoiceVM 进入 no_mic（审计第二轮 P2-9）。
-    if (!m_listening)
+    if (m_mode == Mode::Utterance) {
+        stopUtterance();
+        emit utteranceUnavailable(QStringLiteral("录音中断"));
         return;
-    m_listening = false;
+    }
+    if (m_mode != Mode::Wake)
+        return;
+    m_mode = Mode::Idle;
     qWarning().noquote() << "kws: 采集线程意外退出，2 秒后重试";
     QTimer::singleShot(2000, this, [this] {
         // 这 2 秒内关开关 / 暂停了就别再开麦（审计第三轮 S-1）
-        if (!m_ready || m_listening || !m_shouldListen)
+        if (!m_ready || m_mode != Mode::Idle || !m_shouldListen)
             return;
         if (Platform::startAudioCapture()) {
-            m_listening = true;
+            m_mode = Mode::Wake;
             qInfo().noquote() << "kws: 已重新开始监听";
         } else {
             qWarning().noquote() << "kws: 重新开始监听失败";
@@ -347,15 +345,168 @@ void KwsEngine::handleMicSilenced()
                        QStringLiteral("麦克风被系统静音了，灭屏或切到后台时可能听不到"));
 }
 
-void KwsEngine::listenUtterance()
+void KwsEngine::prepareRecognizer()
 {
 #if defined(Q_OS_ANDROID)
-    if (!m_ready)
+    if (m_asr || m_asrLoading)
         return;
-    // 先把麦克风让出来，再起系统识别：两边同时录音时谁被静音取决于 ROM
-    stopListening();
-    Platform::startVoiceListeningForAssistant(8000);
-    qInfo().noquote() << "kws: 听一句（系统识别，最多 8 秒）";
+    m_asrLoading = true;
+
+    const QString assetDir = QStringLiteral("assets:/models/") + QLatin1String(kAsrDirName);
+    const QString targetDir = modelRootDir() + QLatin1Char('/') + QLatin1String(kAsrDirName);
+    struct Loaded { std::shared_ptr<LocalAsr> asr; QString error; };
+
+    auto *watcher = new QFutureWatcher<Loaded>(this);
+    connect(watcher, &QFutureWatcher<Loaded>::finished, this, [this, watcher] {
+        watcher->deleteLater();
+        m_asrLoading = false;
+        const Loaded loaded = watcher->result();
+        const int noSpeechMs = std::exchange(m_pendingNoSpeechMs, 0);
+        if (!loaded.asr) {
+            qWarning().noquote() << "asr:" << loaded.error;
+            if (noSpeechMs > 0)
+                emit utteranceUnavailable(loaded.error);
+            return;                  // 下次"听一句"会再试
+        }
+        {
+            QMutexLocker lock(&g_mutex);
+            m_asr = loaded.asr;
+        }
+        qInfo().noquote() << "asr: 整句识别就绪";
+        if (noSpeechMs > 0)
+            beginUtterance(noSpeechMs);
+    });
+    // 不捕获 this：引擎析构时不用等加载结束
+    watcher->setFuture(QtConcurrent::run([assetDir, targetDir]() -> Loaded {
+        Loaded out;
+        auto asr = std::make_shared<LocalAsr>();
+        if (AssetExtractor::ensureExtracted(assetDir, targetDir, LocalAsr::modelFiles(), &out.error)
+                && asr->load(targetDir, &out.error))
+            out.asr = asr;
+        return out;
+    }));
+#endif
+}
+
+void KwsEngine::listenUtterance(int noSpeechMs)
+{
+    stopListening();                 // 麦克风从唤醒词让给"听一句"
+    stopUtterance();
+    if (m_asr) {
+        beginUtterance(noSpeechMs);
+        return;
+    }
+    m_pendingNoSpeechMs = noSpeechMs;
+    prepareRecognizer();
+}
+
+void KwsEngine::beginUtterance(int noSpeechMs)
+{
+    {
+        QMutexLocker lock(&g_mutex);
+        g_current = this;            // 没开唤醒词时还没登记过
+        m_asr->begin(noSpeechMs);
+        m_feeding = true;
+        ++m_session;
+    }
+    m_mode = Mode::Utterance;
+    if (!Platform::startAudioCapture()) {
+        stopUtterance();
+        reportUnavailable(QStringLiteral("麦克风打不开"));
+        return;
+    }
+    qInfo().noquote() << "asr: 开始听一句";
+}
+
+void KwsEngine::stopUtterance()
+{
+    m_pendingNoSpeechMs = 0;
+    {
+        QMutexLocker lock(&g_mutex);
+        m_feeding = false;
+        ++m_session;                 // 正在识别的那一句也作废
+    }
+    if (m_mode == Mode::Utterance) {
+        Platform::stopAudioCapture();
+        m_mode = Mode::Idle;
+    }
+}
+
+void KwsEngine::reportUnavailable(const QString &reason)
+{
+    // 晚一拍再报：调用方可能还在 listenUtterance() 里
+    QMetaObject::invokeMethod(this, [this, reason] { emit utteranceUnavailable(reason); },
+                              Qt::QueuedConnection);
+}
+
+void KwsEngine::convert(const qint16 *samples, int count)
+{
+    m_pcm.resize(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i)
+        m_pcm[static_cast<size_t>(i)] = static_cast<float>(samples[i]) / 32768.0f;
+}
+
+void KwsEngine::feedUtterance(const qint16 *samples, int count)
+{
+#if defined(Q_OS_ANDROID)
+    // 在采集线程里、已持 g_mutex。
+    if (!m_feeding || !m_asr)
+        return;
+    convert(samples, count);
+    const auto event = m_asr->feed(m_pcm.data(), count);
+    if (event == UtteranceGate::Event::None)
+        return;
+    const quint64 session = m_session;
+    if (event == UtteranceGate::Event::Started) {
+        QMetaObject::invokeMethod(this, [this, session] {
+            if (session == m_session)
+                emit utteranceStarted();
+        }, Qt::QueuedConnection);
+        return;
+    }
+    m_feeding = false;
+    std::vector<float> heard;
+    if (event == UtteranceGate::Event::Done)
+        heard = m_asr->takeSamples();
+    QMetaObject::invokeMethod(this, [this, session, heard = std::move(heard)]() mutable {
+        finishUtterance(session, std::move(heard));
+    }, Qt::QueuedConnection);
+#else
+    Q_UNUSED(samples)
+    Q_UNUSED(count)
+#endif
+}
+
+void KwsEngine::finishUtterance(quint64 session, std::vector<float> samples)
+{
+#if defined(Q_OS_ANDROID)
+    if (session != m_session || m_mode != Mode::Utterance)
+        return;                      // 中途被停掉了
+    Platform::stopAudioCapture();
+    m_mode = Mode::Idle;
+    if (samples.empty()) {
+        qInfo().noquote() << "asr: 没人说话";
+        emit utteranceDetected(QString());
+        return;
+    }
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, session] {
+        watcher->deleteLater();
+        if (session == m_session)
+            emit utteranceDetected(watcher->result());
+    });
+    watcher->setFuture(QtConcurrent::run([asr = m_asr, samples = std::move(samples)] {
+        QElapsedTimer clock;
+        clock.start();
+        const QString text = asr->recognize(samples);
+        // 只记时长和字数，不记说了什么
+        qInfo().noquote() << "asr: 音频" << samples.size() * 1000 / LocalAsr::kSampleRate
+                          << "ms，识别用时" << clock.elapsed() << "ms，" << text.size() << "字";
+        return text;
+    }));
+#else
+    Q_UNUSED(session)
+    Q_UNUSED(samples)
 #endif
 }
 
@@ -363,12 +514,16 @@ void KwsEngine::feedPcm(const qint16 *samples, int count)
 {
 #if defined(Q_OS_ANDROID)
     // 调用方（JNI）已持有 g_mutex，这里不能再加锁（QMutex 非递归）。
-    if (!m_spotter || !m_stream || !m_listening || count <= 0)
+    if (count <= 0)
+        return;
+    if (m_mode == Mode::Utterance) {
+        feedUtterance(samples, count);
+        return;
+    }
+    if (!m_spotter || !m_stream || m_mode != Mode::Wake)
         return;
 
-    m_pcm.resize(static_cast<size_t>(count));
-    for (int i = 0; i < count; ++i)
-        m_pcm[static_cast<size_t>(i)] = static_cast<float>(samples[i]) / 32768.0f;
+    convert(samples, count);
 
     SherpaOnnxOnlineStreamAcceptWaveform(m_stream, kSampleRate, m_pcm.data(), count);
 

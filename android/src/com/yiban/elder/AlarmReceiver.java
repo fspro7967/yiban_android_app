@@ -69,6 +69,10 @@ public class AlarmReceiver extends BroadcastReceiver {
         // 放在启动服务之前，避免服务启动过程中被别的路径再读一次。
         AlarmStore.remove(context, id);
 
+        if (!YibanPlatform.claimFire(id)) {
+            return; // App 自己先发现到点，已经在响了
+        }
+
         if (!startAlarmService(context, id, title, text, silent, speak, audioPath)) {
             // 服务起不来：至少把全屏通知发出去，界面还能被点开
             Log.w(TAG, "AlarmService 未能启动，降级为通知");
@@ -76,7 +80,7 @@ public class AlarmReceiver extends BroadcastReceiver {
         }
     }
 
-    private boolean startAlarmService(Context context, long id, String title, String text,
+    static boolean startAlarmService(Context context, long id, String title, String text,
             boolean silent, boolean speak, String audioPath) {
         Intent service = new Intent(context, AlarmService.class);
         service.setAction(AlarmService.ACTION_START);
@@ -99,8 +103,12 @@ public class AlarmReceiver extends BroadcastReceiver {
         }
     }
 
-    /** 通知 id 用 int，occurrenceId 是 long，取模压一下；同一个闹钟始终同一个通知。 */
+    /**
+     * 通知 id 用 int，occurrenceId 是 long，取模压一下；同一个闹钟始终同一个通知。
+     * occurrenceId = 计划号 × 10^9 + 日期序号，不能对 10^6 取模：计划号会被抹掉，
+     * 同一天的提醒全用同一个编号，后一条把前一条顶掉。
+     */
     static int notificationId(long id) {
-        return (int) (id % 1000000L);
+        return (int) (id % Integer.MAX_VALUE);
     }
 }

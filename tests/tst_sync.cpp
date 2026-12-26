@@ -42,7 +42,9 @@ public:
             else
                 emit reply(id, 200, eventsHandler(body));
         }
-        if (path == QLatin1String("/alarm") && alarmHandler)
+        if (path == QLatin1String("/alarm") && alarmStatus != 200)
+            emit reply(id, alarmStatus, QJsonObject {});
+        else if (path == QLatin1String("/alarm") && alarmHandler)
             emit reply(id, 200, alarmHandler(body));
         if (path == QLatin1String("/records"))
             answerRecord(id, path, body);
@@ -152,6 +154,7 @@ public:
     int eventsStatus = 200;
     QJsonObject eventsErrorBody;
     std::function<QJsonObject(const QJsonObject &)> alarmHandler;
+    int alarmStatus = 200;
     std::function<QJsonObject(const QUrlQuery &)> stateHandler;
     std::function<QJsonObject(const QUrlQuery &)> plansHandler;
     QVector<QPair<QString, QJsonObject>> posts;
@@ -251,6 +254,10 @@ private slots:
     void uploadEventsAndAck();
     void ackIsPersisted();
     void sosGoesThroughAlarm();
+    // 首页点"同步"后待同步数量不动
+    void failedAlarmDoesNotBlockEvents();
+    void eventsOfDeletedLocalPlanNotCounted();
+    void eventsOfRejectedPlans();
     void rejectedEventsAreExpired();
     void busyRejectedEventStaysPending();
     void stateConflictRejectedEventExpires();
@@ -1357,6 +1364,97 @@ void TestSync::planDeletedBeforeUploadNotSent()
     flushAll();
     QCOMPARE(countPosts(client, QStringLiteral("/plans")), 0);
     QVERIFY(client->deletes.isEmpty());
+    delete vm;
+}
+
+// 呼救告警一直传失败：排在后面的普通事件照样要传上去，状态要显示出错而不是正常
+void TestSync::failedAlarmDoesNotBlockEvents()
+{
+    AppCore::instance()->resetStorage();
+    AppCore::instance()->sos();
+    const qint64 localId = createTestPlan(QStringLiteral("降压药"));
+    QVERIFY(AppCore::instance()->confirm(occurrenceIdOfPlan(localId)));
+    SyncVM *vm = nullptr;
+    FakeHttpClient *client = nullptr;
+    vm = makeSync(&client);
+    client->alarmStatus = 422;
+    client->eventsHandler = acceptAllEvents();
+    client->stateHandler = [](const QUrlQuery &) {
+        return QJsonObject { { QLatin1String("next_seq"), 1 },
+                             { QLatin1String("occurrences"), QJsonArray {} } };
+    };
+    vm->retrySync();
+    flushAll();
+    QCOMPARE(vm->pendingCount(), 1); // 只剩那条告警
+    QCOMPARE(vm->syncState(), QStringLiteral("error"));
+
+    client->alarmStatus = 200;
+    client->alarmHandler = [](const QJsonObject &) {
+        return QJsonObject { { QLatin1String("server_seq"), 52.0 } };
+    };
+    vm->retrySync();
+    flushAll();
+    QCOMPARE(vm->pendingCount(), 0);
+    delete vm;
+}
+
+// 提醒没上传就删了：它的事件没处可传，不能一直算待上传；撤销删除后要能接着传
+void TestSync::eventsOfDeletedLocalPlanNotCounted()
+{
+    AppCore *core = AppCore::instance();
+    core->resetStorage();
+    const qint64 localId = createTestPlan(QStringLiteral("建错了"));
+    QVERIFY(core->confirm(occurrenceIdOfPlan(localId)));
+    QVERIFY(core->deletePlan(localId));
+    SyncVM *vm = nullptr;
+    FakeHttpClient *client = nullptr;
+    vm = makeSync(&client);
+    client->eventsHandler = acceptAllEvents();
+    QCOMPARE(vm->pendingCount(), 0);
+    vm->retrySync();
+    flushAll();
+    QCOMPARE(countPosts(client, QStringLiteral("/events")), 0);
+
+    QVERIFY(core->restorePlan(localId));
+    QCOMPARE(vm->pendingCount(), 2); // 1 个计划 + 1 个事件
+    vm->retrySync();
+    flushAll();
+    QCOMPARE(countPosts(client, QStringLiteral("/events")), 1);
+    QCOMPARE(vm->pendingCount(), 0);
+    delete vm;
+}
+
+// 新建被拒收：事件没处可传；修改被拒收：计划还在云端，事件照传
+void TestSync::eventsOfRejectedPlans()
+{
+    AppCore *core = AppCore::instance();
+    core->resetStorage();
+    const qint64 refused = createTestPlan(QStringLiteral("云端不收"));
+    QVERIFY(core->confirm(occurrenceIdOfPlan(refused)));
+    SyncVM *vm = nullptr;
+    FakeHttpClient *client = nullptr;
+    vm = makeSync(&client);
+    client->eventsHandler = acceptAllEvents();
+    client->plansStatus = 422;
+    vm->retrySync();
+    flushAll();
+    QCOMPARE(vm->pendingCount(), 0);
+    QCOMPARE(countPosts(client, QStringLiteral("/events")), 0);
+
+    client->plansStatus = 200;
+    createTestPlan(QStringLiteral("钙片"));
+    vm->retrySync();
+    flushAll();
+    QVERIFY(!planById(31).isEmpty());
+    client->plansStatus = 422;
+    QVERIFY(core->updatePlan(31, QVariantMap { { QStringLiteral("title"), QStringLiteral("钙片 2 片") } }));
+    vm->retrySync();
+    flushAll();
+    QVERIFY(core->confirm(occurrenceIdOfPlan(31)));
+    vm->retrySync();
+    flushAll();
+    QCOMPARE(countPosts(client, QStringLiteral("/events")), 1);
+    QCOMPARE(vm->pendingCount(), 0);
     delete vm;
 }
 

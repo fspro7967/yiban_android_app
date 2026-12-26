@@ -15,6 +15,13 @@
 // 识别出来的整句必须用同一份表，否则会出现"喊了救命、KWS 当唤醒词、整句又当呼救"
 // 两边不一致的情况（审计 P0-1）。
 
+namespace {
+// 提醒页"说话确认"：3 秒没人开口就退回按钮（接口冻结清单 §4.5 规则 2）。
+constexpr int kConfirmNoSpeechMs = 3000;
+// 开口之后最长说 9 秒，再加首次加载模型和识别的时间；只用来兜底。
+constexpr int kUtteranceSlackMs = 15000;
+} // namespace
+
 VoiceVM *VoiceVM::instance()
 {
     static VoiceVM *vm = new VoiceVM(QCoreApplication::instance());
@@ -56,6 +63,11 @@ VoiceVM::VoiceVM(VoiceEngine *engine, QObject *parent)
     connect(m_engine, &VoiceEngine::utteranceUnavailable, this, [this](const QString &reason) {
         handleUtteranceUnavailable(reason);
     });
+    // 开口晚的也要给足时间说完
+    connect(m_engine, &VoiceEngine::utteranceStarted, this, [this] {
+        if (m_listeningUtterance)
+            emit utteranceListening();
+    });
     connect(m_engine, &VoiceEngine::sosWordDetected, this, [this](const QString &word) {
         // 关掉开关后，队列里迟到的命中不能再呼救（审计 B-5）。
         // 注意不能判断 m_listening——播报期间暂停了采集，排队的真实呼救会丢。
@@ -90,9 +102,10 @@ VoiceVM::VoiceVM(VoiceEngine *engine, QObject *parent)
     m_bgTimer->setSingleShot(true);
     connect(m_bgTimer, &QTimer::timeout, this, [this] {
         m_inBackground = true;
-        m_awaitingUtterance = false;
+        endChat();
+        finishConfirm(QString());
         if (m_listeningUtterance) {
-            Platform::stopVoiceListening();
+            m_engine->stopUtterance();
             m_listeningUtterance = false;
         }
         if (m_engine)
@@ -187,9 +200,9 @@ void VoiceVM::setEnabled(bool enabled)
             m_engine->prepare();
     } else {
         // 关掉开关：停止"听一句"、唤醒词采集，以及前台服务通知（审计第二轮 P1-7）
-        m_awaitingUtterance = false;
+        endChat();
         if (m_listeningUtterance) {
-            Platform::stopVoiceListening();
+            m_engine->stopUtterance();
             m_listeningUtterance = false;
         }
         if (m_engine)
@@ -257,10 +270,11 @@ void VoiceVM::retryListening()
 void VoiceVM::pauseListening()
 {
     ++m_pauseCount;
-    // 暂停期间如果在"听一句"，把系统识别也停掉（审计 P1-6）
-    m_awaitingUtterance = false;
+    finishConfirm(QString());        // 呼救页等更要紧的事要用麦克风
+    // 暂停期间如果在"听一句"，把它也停掉（审计 P1-6）
+    endChat();
     if (m_listeningUtterance) {
-        Platform::stopVoiceListening();
+        m_engine->stopUtterance();
         m_listeningUtterance = false;
     }
     if (m_engine)
@@ -277,6 +291,47 @@ void VoiceVM::resumeListening()
     --m_pauseCount;
     if (m_pauseCount == 0)
         syncEngineState();
+}
+
+bool VoiceVM::canRecognize() const
+{
+    return m_engine && m_engine->canRecognize();
+}
+
+void VoiceVM::prepareRecognizer()
+{
+    if (m_engine)
+        m_engine->prepareRecognizer();
+}
+
+bool VoiceVM::startConfirmListening()
+{
+    if (!canRecognize())
+        return false;
+    stopConfirmListening();
+    pauseListening();                // 停掉唤醒词和正在听的那一句
+    m_confirmListening = true;
+    m_engine->listenUtterance(kConfirmNoSpeechMs);
+    m_idleTimer->start(kConfirmNoSpeechMs + kUtteranceSlackMs);
+    return true;
+}
+
+void VoiceVM::stopConfirmListening()
+{
+    if (!m_confirmListening)
+        return;
+    m_confirmListening = false;
+    m_idleTimer->stop();
+    m_engine->stopUtterance();
+    resumeListening();
+}
+
+void VoiceVM::finishConfirm(const QString &text)
+{
+    if (!m_confirmListening)
+        return;
+    stopConfirmListening();
+    emit confirmHeard(text);
 }
 
 void VoiceVM::ensureListenService()
@@ -299,16 +354,39 @@ void VoiceVM::stopListenServiceIfOn()
 
 void VoiceVM::say(const QString &text, const QString &tag)
 {
-    const QString spoken = cleanForSpeech(text);
+    // 到点提醒不截断：剂量写在最后，截掉就念不全了
+    const bool reminder = tag.startsWith(QLatin1String("reminder"))
+        || tag == QLatin1String("manual-reminder");
+    // 问句也不截断："改到几点""对吗"都在最后，截掉了老人答应的就是没听到的事
+    const bool whole = reminder || tag.endsWith(QLatin1String("-ask"));
+    QString spoken = whole ? cleanForSpeech(text, 0) : cleanForSpeech(text);
     if (spoken.isEmpty())
         return;
+    finishConfirm(QString());        // 要出声了，别把播报录进去
     // 不是唤醒应答的播报（例如播「我在」时正好到点提醒）说明这次唤醒被打断了：
     // 别再在播完后转去"听一句"，否则老人说"吃了"会被当成问助手（审计第三轮 S-5）。
-    if (m_awaitingUtterance && tag != QLatin1String("manual-wake"))
-        m_awaitingUtterance = false;
-    // 如果正在"听一句"（系统识别），先停掉：否则播报的声音会被识别成老人说的话（P2-7）
+    // 问句（tag 以 -ask 结尾）播完直接听回答，不用老人再喊一次唤醒词（J-1）。
+    // 聊天里的回话（-chat）播完接着听下一句，聊满轮数为止。
+    if (tag != QLatin1String("manual-wake")) {
+        m_idleTimer->stop();         // 唤醒时起的计时别在念长回答时到点，把对话掐断
+        const bool ask = tag.endsWith(QLatin1String("-ask"));
+        const bool chat = m_chatting && tag.endsWith(QLatin1String("-chat"));
+        if (chat && ++m_chatTurns >= kMaxChatTurns) {
+            // 不说一声，老人会对着已经不听的手机接着讲
+            static const QRegularExpression ended(QStringLiteral("[。？！?!]$"));
+            if (!spoken.contains(ended))
+                spoken += QStringLiteral("。");
+            spoken += QStringLiteral("想接着聊，再喊我一声。");
+            endChat();
+        } else if (!ask && !chat) {
+            endChat();
+        } else {
+            m_awaitingUtterance = m_enabled && available();
+        }
+    }
+    // 如果正在"听一句"，先停掉：否则播报的声音会被识别成老人说的话（P2-7）
     if (m_listeningUtterance) {
-        Platform::stopVoiceListening();
+        m_engine->stopUtterance();
         m_listeningUtterance = false;
     }
     // 播报期间必须暂停真正的采集，不只是切状态：不然 AudioRecord 一直在录，
@@ -324,9 +402,28 @@ void VoiceVM::cancelSpeech()
 {
     if (!m_speaking)
         return;
+    endChat();
     m_speaking = false;
     emit speechCancelled();
     syncEngineState();
+}
+
+void VoiceVM::endChat()
+{
+    m_chatting = false;
+    m_chatTurns = 0;
+    m_awaitingUtterance = false;
+}
+
+void VoiceVM::interruptChat()
+{
+    endChat();
+    if (m_listeningUtterance) {
+        m_idleTimer->stop();
+        m_engine->stopUtterance();
+        m_listeningUtterance = false;
+        syncEngineState();
+    }
 }
 
 void VoiceVM::handleWakeWord(const QString &word)
@@ -340,16 +437,23 @@ void VoiceVM::handleWakeWord(const QString &word)
     // manual 前缀：唤醒是老人主动喊的，夜间安静和 20 秒去重都不该拦（见 DeviceVM::doSpeak）
     // 应答完（handleSpeechFinished）就切到"听一句"（listenUtterance）。
     m_awaitingUtterance = true;
+    m_chatting = true;
+    m_chatTurns = 0;
     say(QStringLiteral("我在"), QStringLiteral("manual-wake"));
 }
 
 void VoiceVM::handleUtterance(const QString &text)
 {
+    if (m_confirmListening) {
+        finishConfirm(text);
+        return;
+    }
     m_idleTimer->stop();
     m_listeningUtterance = false;
     const QString trimmed = text.trimmed();
     if (trimmed.isEmpty() || !m_enabled) {
-        // 没听清 / 超时（系统识别 8 秒没结果会回空串）：回到待机继续听唤醒词
+        // 没听清 / 一直没人说话：聊天结束，回到待机继续听唤醒词
+        endChat();
         syncEngineState();
         return;
     }
@@ -358,6 +462,7 @@ void VoiceVM::handleUtterance(const QString &text)
 
     if (KwsLogic::containsSosWord(trimmed)) {
         // 呼救不再直接播报+拨号：交给 DeviceVM → Main.qml 的 5 秒可取消倒计时（审计 PR #18 A-1）
+        endChat();
         emit sosWordHeard(trimmed);
     } else {
         emit utteranceRecognized(trimmed);
@@ -367,6 +472,12 @@ void VoiceVM::handleUtterance(const QString &text)
 
 void VoiceVM::handleUtteranceUnavailable(const QString &reason)
 {
+    const QString message = QStringLiteral("语音识别暂时用不了（%1）").arg(reason);
+    if (m_confirmListening) {
+        emit failed(QStringLiteral("asr_unavailable"), message);
+        finishConfirm(QString());
+        return;
+    }
     if (!m_listeningUtterance)
         return;      // 已经超时 / 暂停 / 关掉开关：迟到的通知不管
     m_idleTimer->stop();
@@ -375,8 +486,7 @@ void VoiceVM::handleUtteranceUnavailable(const QString &reason)
         syncEngineState();
         return;
     }
-    emit failed(QStringLiteral("asr_unavailable"),
-                QStringLiteral("手机的语音识别用不了（%1），请检查系统的语音识别服务").arg(reason));
+    emit failed(QStringLiteral("asr_unavailable"), message);
     // manual 前缀：这是老人主动喊醒后的回应，夜间安静和 20 秒去重都不该拦。
     // 播完由 handleSpeechFinished 恢复唤醒词监听。
     say(QStringLiteral("这台手机现在听不了后面的话，请点屏幕操作"), QStringLiteral("manual-asr"));
@@ -392,14 +502,15 @@ void VoiceVM::handleSpeechFinished()
 {
     m_speaking = false;
     if (m_awaitingUtterance && m_enabled && m_pauseCount == 0 && !m_inBackground && !m_speaking) {
-        // 唤醒应答播完：切到"听一句"，让出麦克风给系统识别。
+        // 唤醒应答、问句或聊天里的回话播完：切到"听一句"。
         // 关掉开关/进了呼救页的话不能再起识别（审计第二轮 P1-6 / t02 t03）。
         m_awaitingUtterance = false;
         setState(QStringLiteral("thinking"));
         if (m_engine) {
-            m_engine->listenUtterance();
             m_listeningUtterance = true;
-            restartIdleTimer();      // 8 秒还没说完 → onIdleTimeout 回到待机
+            m_engine->listenUtterance(m_idleTimeoutSec * 1000);
+            emit utteranceListening();
+            m_idleTimer->start(m_idleTimeoutSec * 1000 + kUtteranceSlackMs);
             return;
         }
     }
@@ -419,13 +530,17 @@ void VoiceVM::handleEngineError(const QString &code, const QString &message)
 
 void VoiceVM::onIdleTimeout()
 {
-    // 唤醒后一直没说话：回到待机，别一直开着麦克风
+    // 引擎自己会收尾，走到这里说明它没回结果：兜底回到待机，别一直开着麦克风
+    if (m_confirmListening) {
+        finishConfirm(QString());
+        return;
+    }
     m_lastUtterance.clear();
     emit utteranceChanged();
-    m_awaitingUtterance = false;
+    endChat();
     if (m_listeningUtterance) {
-        // 还在等系统识别：停掉它，不然它晚到的结果会被当成下一轮输入（审计第二轮 P2-1）
-        Platform::stopVoiceListening();
+        // 还在等识别结果：停掉它，不然它晚到的结果会被当成下一轮输入（审计第二轮 P2-1）
+        m_engine->stopUtterance();
         m_listeningUtterance = false;
     }
     syncEngineState();
@@ -504,6 +619,11 @@ void VoiceVM::syncEngineState()
         setState(QStringLiteral("paused"));
         return;
     }
+    if (m_listeningUtterance) {
+        // 正在"听一句"：重开唤醒词会把麦克风抢走，这一句就丢了
+        setState(QStringLiteral("thinking"));
+        return;
+    }
     // KwsEngine::startListening 是幂等的：已经在听时直接返回 true
     if (!m_engine->startListening()) {
         enterNoMic();
@@ -526,21 +646,64 @@ QString VoiceVM::cleanForSpeech(const QString &text, int maxChars)
     static const QRegularExpression md(QStringLiteral("[*_`#>]+"));
     out.remove(md);
 
-    // 3. 读不出来的符号换成停顿；连续标点压成一个逗号
-    static const QRegularExpression punct(
-        QStringLiteral("[。．.；;：:、,，\\s]+"));
-    out.replace(punct, QStringLiteral("，"));
+    // 3. 数字旁边的点、冒号、斜杠不是停顿，先换成念法：
+    //    8:30 → 8点30分，1.5片 → 1点5片，1/2片 → 半片（直接删斜杠会念成 12 片）
+    static const QRegularExpression listNo(
+        QStringLiteral("(^|[\\n。；;！!？?])(\\s*\\d{1,2})[.．](?!\\d)"));
+    out.replace(listNo, QStringLiteral("\\1\\2，"));
+    static const QRegularExpression date(
+        QStringLiteral("(?<!\\d)(\\d{4})[.．/](\\d{1,2})[.．/](\\d{1,2})(?!\\d)"));
+    out.replace(date, QStringLiteral("\\1年\\2月\\3日"));
+    static const QRegularExpression half(QStringLiteral(
+        "(?<![\\d.．/])1\\s*[/／]\\s*2(?=\\s*[片粒个颗杯包支瓶勺碗滴盒丸袋块条份])"));
+    out.replace(half, QStringLiteral("半"));
+    static const QRegularExpression fraction(QStringLiteral(
+        "(?<![\\d.．/])(\\d)\\s*[/／]\\s*(\\d)(?=\\s*[片粒个颗杯包支瓶勺碗滴盒丸袋块条份])"));
+    out.replace(fraction, QStringLiteral("\\2分之\\1"));
+    static const QRegularExpression slash(QStringLiteral("(?<=\\d)\\s*[/／]\\s*(?=\\d)"));
+    out.replace(slash, QStringLiteral("，"));
+    static const QRegularExpression oclock(
+        QStringLiteral("(?<![\\d:：])(\\d{1,2})[:：]00(?![\\d:：])"));
+    out.replace(oclock, QStringLiteral("\\1点"));
+    static const QRegularExpression clock(
+        QStringLiteral("(?<![\\d:：])(\\d{1,2})[:：]([0-5]\\d)(?![\\d:：])"));
+    out.replace(clock, QStringLiteral("\\1点\\2分"));
+    static const QRegularExpression decimal(QStringLiteral("(?<=\\d)[.．](?=\\d)"));
+    out.replace(decimal, QStringLiteral("点"));
+
+    // "1 片"的空格不是停顿，别念成"1，片"
+    static const QRegularExpression numberGap(QStringLiteral(
+        "(?<=\\d)[ \\t]+(?=\\p{Han})|(?<=\\p{Han})[ \\t]+(?=\\d)"));
+    out.remove(numberGap);
+
+    // 4. 连续标点压成一个：里面有句末标点或换行就是句号，否则是逗号。
+    //    句号必须留着，全换成逗号的话系统 TTS 每句都按"没说完"来念。
+    static const QRegularExpression afterEnd(
+        QStringLiteral("(?<=[？！?!])[。．.；;：:、,，\\s]+"));
+    out.remove(afterEnd);
+    static const QRegularExpression stop(
+        QStringLiteral("[：:、,，\\s]*[。．.；;\\n][。．.；;：:、,，\\s]*"));
+    out.replace(stop, QStringLiteral("。"));
+    static const QRegularExpression pause(QStringLiteral("[：:、,，\\s]+"));
+    out.replace(pause, QStringLiteral("，"));
     out.remove(QRegularExpression(QStringLiteral("[~～\\^\\|\\\\/]+")));
-    out.remove(QRegularExpression(QStringLiteral("^[，]+")));
+    out.remove(QRegularExpression(QStringLiteral("^[，。]+")));
     out.remove(QRegularExpression(QStringLiteral("[，]+$")));
 
     if (out.isEmpty())
         return out;
 
-    // 4. 控长度：S5 要求 ≤2 句、≤40 字。超了就在最近的逗号处截断，别从词中间砍。
-    if (maxChars > 0 && out.size() > maxChars) {
-        const int cut = out.lastIndexOf(QStringLiteral("，"), maxChars);
-        out = (cut > maxChars / 3) ? out.left(cut) : out.left(maxChars);
+    // 5. 控长度：S5 要求 ≤2 句、≤40 字。超了先退到最近的整句，
+    //    整句太短或没有整句才退到逗号，别从词中间砍。句尾标点不算字数。
+    static const QRegularExpression tail(QStringLiteral("[。？！?!]+$"));
+    if (maxChars > 0 && QString(out).remove(tail).size() > maxChars) {
+        static const QRegularExpression sentenceEnd(QStringLiteral("[。？！?!]"));
+        const qsizetype end = out.lastIndexOf(sentenceEnd, maxChars);
+        const qsizetype comma = out.lastIndexOf(QStringLiteral("，"), maxChars);
+        if (end > maxChars / 2)
+            out = out.left(end + 1);
+        else
+            out = (comma > maxChars / 3) ? out.left(comma) : out.left(maxChars);
         out.remove(QRegularExpression(QStringLiteral("[，]+$")));
     }
 
