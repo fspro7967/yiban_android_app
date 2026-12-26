@@ -248,7 +248,7 @@ qt_add_executable(tst_tts_text
 target_include_directories(tst_tts_text PRIVATE ${CMAKE_SOURCE_DIR}/src/voice)
 target_link_libraries(tst_tts_text PRIVATE Qt6::Core Qt6::Test)
 target_compile_definitions(tst_tts_text PRIVATE
-    TTS_LEXICON_PATH="${CMAKE_SOURCE_DIR}/android/assets/models/tts-vits-icefall-zh-aishell3/lexicon.txt")
+    TTS_LEXICON_PATH="${CMAKE_SOURCE_DIR}/android/assets/models/tts-matcha-icefall-zh-baker/lexicon.txt")
 
 add_test(NAME tts_text COMMAND tst_tts_text)
 set_tests_properties(tts_text PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

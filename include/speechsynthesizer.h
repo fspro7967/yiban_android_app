@@ -14,7 +14,7 @@
 struct SherpaOnnxOfflineTts;
 class QTimer;
 
-// 离线中文语音合成（sherpa-onnx + vits-icefall-zh-aishell3），与 WhisperManager 对称。
+// 离线中文语音合成（sherpa-onnx + matcha-icefall-zh-baker），与 WhisperManager 对称。
 //
 // 接口纪律 —— 这是硬要求，因为 WhisperManager 在同样三点上做错了，照抄会重犯：
 //
@@ -43,13 +43,13 @@ public:
     explicit SpeechSynthesizer(QObject *parent = nullptr);
     ~SpeechSynthesizer() override;
 
-    // 加载模型。同步阻塞（要解析 29 MB 的 ONNX），调用方必须放到后台线程执行。
+    // 加载模型。同步阻塞（要解析约 130 MB 的 ONNX），调用方必须放到后台线程执行。
     // 失败返回 false 并发 failed()，此后 isReady() 恒为 false。
     bool init(const QString &modelDir);
 
     bool isReady() const { return m_tts != nullptr; }
 
-    // 模型真实采样率（vits-icefall-zh-aishell3 = 8000 Hz）。未就绪时为 0。
+    // 模型真实采样率（matcha-icefall-zh-baker = 22050 Hz）。未就绪时为 0。
     int sampleRate() const { return m_sampleRate; }
 
     // 排队合成一句。返回 false 表示**没有排队**——未就绪或文本为空白。
@@ -57,7 +57,7 @@ public:
     // 成功排队后按顺序合成，每句完成后发一次 sentenceFinished()。
     bool synthesizeSentence(const QString &text);
 
-    // 当前的发音人、随机程度和语速。拼进录音文件名，改了其中一项旧录音就不再用。
+    // 当前的模型、随机程度和语速。拼进录音文件名，改了其中一项旧录音就不再用。
     static QString voiceTag();
 
     // 丢弃当前合成与全部排队文本，并清空待播 PCM。
@@ -99,6 +99,7 @@ private:
     // 模型路径必须活到 SherpaOnnxCreateOfflineTts() 返回之后才安全；
     // 存成成员，生命周期覆盖整个对象。
     QByteArray m_modelFile;
+    QByteArray m_vocoderFile;
     QByteArray m_lexiconFile;
     QByteArray m_tokensFile;
     QByteArray m_ruleFsts;

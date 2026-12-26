@@ -13,15 +13,20 @@
 #include <QStandardPaths>
 #include <QtConcurrent>
 
+#include <algorithm>
+
 namespace {
 
 // 与 android/assets/models/ 下的目录同名：assets:/models/tts-... → 私有目录同名
-constexpr char kAssetDirName[] = "tts-vits-icefall-zh-aishell3";
+constexpr char kAssetDirName[] = "tts-matcha-icefall-zh-baker";
+// 旧版本解压在手机上的模型，新模型可用后删掉，省 32 MB
+constexpr char kOldAssetDirName[] = "tts-vits-icefall-zh-aishell3";
 
-// SpeechSynthesizer::init 需要的文件（见其 kModelFileName/kLexiconFileName/
-// kTokensFileName/kRuleFstNames）。assets:/ 引擎不能列目录，清单必须显式给出。
+// SpeechSynthesizer::init 需要的文件（见其 kModelFileName/kVocoderFileName/
+// kLexiconFileName/kTokensFileName/kRuleFstNames）。assets:/ 引擎不能列目录，清单必须显式给出。
 const QStringList kModelFiles = {
-    QStringLiteral("model.onnx"),
+    QStringLiteral("model-steps-3.onnx"),
+    QStringLiteral("vocos-22khz-univ.onnx"),
     QStringLiteral("lexicon.txt"),
     QStringLiteral("tokens.txt"),
     QStringLiteral("phone.fst"),
@@ -84,13 +89,19 @@ void AlarmTtsRenderer::start()
     m_tts = new SpeechSynthesizer(this);
 
     connect(m_tts, &SpeechSynthesizer::audioChunk, this,
-            [this](const QByteArray &pcm, int) {
-                if (m_busy)
+            [this](const QByteArray &pcm, int sampleRate) {
+                if (m_job == Job::Render)
                     m_pcm.append(pcm);   // 只收当前这一条；空闲时来的一律丢弃
+                else if (m_job == Job::Speak)
+                    emit speechPcm(pcm, sampleRate);
             });
 
     connect(m_tts, &SpeechSynthesizer::sentenceFinished, this, [this] {
-        if (!m_busy)
+        if (m_job == Job::Speak) {
+            finishSpeaking(true);
+            return;
+        }
+        if (m_job != Job::Render)
             return;
         const QString path = m_current.path;
         // 写盘失败也算"没渲染出来"：path 传空，到点走系统 TTS 兜底，不中断排程。
@@ -99,7 +110,9 @@ void AlarmTtsRenderer::start()
 
     connect(m_tts, &SpeechSynthesizer::failed, this, [this](const QString &reason) {
         qWarning() << "AlarmTts: 合成失败" << reason;
-        if (m_busy) {
+        if (m_job == Job::Speak) {
+            finishSpeaking(false);
+        } else if (m_job == Job::Render) {
             // 这一条没渲染出来，放行走兜底；队列里剩下的继续试
             finishCurrent(QString());
         } else if (!m_ready) {
@@ -113,7 +126,7 @@ void AlarmTtsRenderer::start()
 
     // 模型提取 + ONNX 加载都放后台线程：
     // SpeechSynthesizer::init 的注释明确要求"同步阻塞，调用方必须放到后台线程执行"，
-    // 主线程上解析 29 MB 的 ONNX 会把界面卡住好几秒。
+    // 主线程上解析约 130 MB 的 ONNX 会把界面卡住好几秒。
     // init 内部失败时发 failed()（跨线程 queued 回主线程），那边负责清队列。
     const QString assetDir = QStringLiteral("assets:/models/") + QLatin1String(kAssetDirName);
     const QString targetDir = modelRootDir() + QLatin1Char('/') + QLatin1String(kAssetDirName);
@@ -134,7 +147,10 @@ void AlarmTtsRenderer::start()
             qWarning() << "AlarmTts: 模型资产提取失败:" << err;
             return false;
         }
-        return m_tts->init(targetDir);
+        if (!m_tts->init(targetDir))
+            return false;
+        QDir(modelRootDir() + QLatin1Char('/') + QLatin1String(kOldAssetDirName)).removeRecursively();
+        return true;
     }));
 }
 
@@ -163,7 +179,7 @@ void AlarmTtsRenderer::render(qint64 alarmId, const QString &announcement)
         emit rendered(alarmId, item.path);
         return;
     }
-    if (m_busy && m_current.path == item.path)
+    if (m_job == Job::Render && m_current.path == item.path)
         return; // 正在合成的就是它
 
     if (m_queue.size() >= kMaxQueue)
@@ -172,12 +188,55 @@ void AlarmTtsRenderer::render(qint64 alarmId, const QString &announcement)
     pumpNext();
 }
 
+bool AlarmTtsRenderer::speak(const QString &text)
+{
+    if (!isReady())
+        return false;
+    const QString spoken = TtsText::forOfflineVoice(text);
+    if (spoken.isEmpty())
+        return false;
+
+    if (m_job == Job::Render) {
+        // 有人在等着听，预渲染让一让。排队里已经有这条的新文案就不放回了
+        const bool replaced = std::any_of(m_queue.cbegin(), m_queue.cend(),
+                                          [this](const Item &i) { return i.id == m_current.id; });
+        if (!replaced)
+            m_queue.prepend(m_current);
+        m_pcm.clear();
+    }
+    if (m_job != Job::Idle)
+        m_tts->stop();
+    m_job = Job::Speak;
+    if (!m_tts->synthesizeSentence(spoken)) {
+        m_job = Job::Idle;
+        pumpNext();
+        return false;
+    }
+    return true;
+}
+
+void AlarmTtsRenderer::stopSpeaking()
+{
+    if (m_job != Job::Speak)
+        return;
+    m_tts->stop();
+    m_job = Job::Idle;
+    pumpNext();
+}
+
+void AlarmTtsRenderer::finishSpeaking(bool ok)
+{
+    m_job = Job::Idle;
+    emit speechDone(ok);
+    pumpNext();      // 槽里又说了一句的话，这里什么都不做
+}
+
 void AlarmTtsRenderer::pumpNext()
 {
-    if (m_busy || !isReady() || m_queue.isEmpty())
+    if (m_job != Job::Idle || !isReady() || m_queue.isEmpty())
         return;
     m_current = m_queue.takeFirst();
-    m_busy = true;
+    m_job = Job::Render;
     m_pcm.clear();
     if (!m_tts->synthesizeSentence(m_current.spoken))
         finishCurrent(QString());
@@ -185,7 +244,7 @@ void AlarmTtsRenderer::pumpNext()
 
 void AlarmTtsRenderer::finishCurrent(const QString &path)
 {
-    m_busy = false;
+    m_job = Job::Idle;
     m_pcm.clear();
     if (!path.isEmpty())
         removeOutdated(m_current.id);
@@ -205,7 +264,7 @@ bool AlarmTtsRenderer::writeWav(const QString &path, const QByteArray &pcm,
         return false;
 
     // 标准 44 字节 RIFF/WAVE 头：单声道、16-bit PCM。
-    // 采样率以模型实际输出为准（vits-icefall-zh-aishell3 = 8000 Hz）。
+    // 采样率以模型实际输出为准（matcha-icefall-zh-baker = 22050 Hz）。
     // 字段一律小端，WAV 规范如此，手写字节比 QDataStream 直白。
     const quint32 dataLen = static_cast<quint32>(pcm.size());
     const quint16 channels = 1;

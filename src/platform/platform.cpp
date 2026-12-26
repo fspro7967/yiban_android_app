@@ -306,6 +306,39 @@ void speak(const QString &text)
 #endif
 }
 
+void beginVoice()
+{
+#ifdef Q_OS_ANDROID
+    QJniObject::callStaticMethod<void>(kBridge, "voiceBegin", "()V");
+#endif
+}
+
+void writeVoice(const QByteArray &pcm, int sampleRate)
+{
+#ifdef Q_OS_ANDROID
+    QJniEnvironment env;
+    const jbyteArray array = env->NewByteArray(jsize(pcm.size()));
+    if (!array) {
+        env.checkAndClearExceptions();
+        return;
+    }
+    env->SetByteArrayRegion(array, 0, jsize(pcm.size()),
+                            reinterpret_cast<const jbyte *>(pcm.constData()));
+    QJniObject::callStaticMethod<void>(kBridge, "voiceWrite", "([BI)V", array, jint(sampleRate));
+    env->DeleteLocalRef(array);
+#else
+    Q_UNUSED(pcm)
+    Q_UNUSED(sampleRate)
+#endif
+}
+
+void endVoice()
+{
+#ifdef Q_OS_ANDROID
+    QJniObject::callStaticMethod<void>(kBridge, "voiceEnd", "()V");
+#endif
+}
+
 void stopSpeaking()
 {
 #ifdef Q_OS_ANDROID

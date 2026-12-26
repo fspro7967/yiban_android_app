@@ -182,14 +182,18 @@ private:
     void handleTestReply(quint64 requestId, int status, const QJsonObject &body);
     void handleTestFailed(quint64 requestId, const QString &code);
     void finishPair(bool ok, const QString &role, const QString &reason);
+    void startSpeakTimer(const QString &text);
     void onVoiceResult(const QString &text); // B2-9：识别结果 → VoiceIntent → confirm/snooze
 
-    QTextToSpeech *m_tts = nullptr;   // 仅桌面用：Android 上走系统 TTS（Platform::speak）
+    QTextToSpeech *m_tts = nullptr;   // 仅桌面用：Android 上用自带的声音，见 doSpeak
     QTimer *m_tickTimer = nullptr;
     QTimer *m_speakTimer = nullptr;  // 估算播报时长，用来把 speaking 复位
-    QElapsedTimer m_speakClock;      // 本次播报开始了多久，等系统念完时的上限用
+    QElapsedTimer m_speakClock;      // 本次播报开始了多久，等念完时的上限用
+    bool m_ownVoice = false;         // 正在用自带的声音说（否则是系统 TTS）
+    bool m_ownVoiceHeard = false;    // 自带的声音已经送出过声音
+    QString m_ownVoiceText;          // 自带的声音失败时，交给系统 TTS 重说
     HttpClient *m_http = nullptr;
-    AlarmTtsRenderer *m_alarmTts = nullptr; // Android：离线 TTS 预渲染到点播报 WAV
+    AlarmTtsRenderer *m_alarmTts = nullptr; // Android：自带的声音，预渲染到点播报 + 现场说话
     QHash<qint64, qint64> m_alarmDue;       // 还没到点的提醒 → 该响的时刻（推迟的按推迟后算）
     QSet<qint64> m_ringing;                 // 已到点、还没处理的提醒，处理后要停铃
 

@@ -101,10 +101,8 @@ DeviceVM::DeviceVM(QObject *parent)
         handlePairFailed(id, code);
     });
 
-    // Android 上不建 qtts：到点响铃时 Qt 进程可能已经被系统回收，
-    // 而且多数国产 ROM 上 QTextToSpeech 的 availableEngines() 是空的
-    // —— 这正是"到点没有语音播报"的直接原因。Android 一律走系统 TTS
-    // （Platform::speak → Java TextToSpeech，进程不在前台也能出声）。
+    // Android 上不建 qtts：多数国产 ROM 上 availableEngines() 是空的。
+    // Android 用自带的声音（m_alarmTts），用不了时才走系统 TTS（Platform::speak）。
     if (!Platform::isAndroid()) {
         m_tts = new QTextToSpeech(this);
         connect(m_tts, &QTextToSpeech::stateChanged, this, [this](QTextToSpeech::State) {
@@ -119,11 +117,18 @@ DeviceVM::DeviceVM(QObject *parent)
     m_speakTimer = new QTimer(this);
     m_speakTimer->setSingleShot(true);
     connect(m_speakTimer, &QTimer::timeout, this, [this] {
-        // 估算到点了但系统还在念：再等等。念完会开麦听回答，早了会听到自己的声音。
-        if (m_speakClock.elapsed() < 20000 && Platform::isSpeaking()) {
+        // 还在念：再等等。念完会开麦听回答，早了会听到自己的声音。
+        // 上限是兜底：系统 TTS 没有引擎时会一直说"在念"；自带声音能准确知道念完没有，放宽些。
+        const bool talking = Platform::isSpeaking();
+        if (talking && m_speakClock.elapsed() < (m_ownVoice ? 60000 : 20000)) {
             m_speakTimer->start(150);
             return;
         }
+        if (talking && m_ownVoice) {
+            stopSpeaking();
+            return;
+        }
+        m_ownVoice = false;
         m_speaking = false;
         emit audioChanged();
     });
@@ -329,9 +334,8 @@ DeviceVM::DeviceVM(QObject *parent)
         qInfo().noquote() << "[平台诊断]" << Platform::diagnostics();
     }
 
-    // 离线播报：把仓库自带的 TTS 模型提取出来加载，给每条提醒预渲染播报 WAV。
-    // 组里 review 的反馈——很多测试机没有中文 TTS 引擎，qtts 和系统 TTS 都念不出声；
-    // 离线模型跟铃声一样必然能放，是"没有语音播报"的根治方案。
+    // 自带的声音：把仓库里的模型提取出来加载，给每条提醒预渲染播报 WAV，
+    // 助手回话、"再听一遍"这些也用它现场说。不依赖手机装了什么语音引擎。
     // 仅 Android 编译（桌面没有 sherpa 库，见 CMakeLists 的 SPEECH_SOURCES）。
 #ifdef Q_OS_ANDROID
     m_alarmTts = new AlarmTtsRenderer(this);
@@ -341,6 +345,33 @@ DeviceVM::DeviceVM(QObject *parent)
                                    << (path.isEmpty() ? "渲染失败（到点走系统 TTS 兜底）"
                                                       : "已渲染 " + path);
             });
+    connect(m_alarmTts, &AlarmTtsRenderer::speechPcm, this,
+            [this](const QByteArray &pcm, int sampleRate) {
+                if (!m_ownVoice)
+                    return;      // 播放端已经被别的声音顶掉了
+                m_ownVoiceHeard = true;
+                Platform::writeVoice(pcm, sampleRate);
+            });
+    connect(m_alarmTts, &AlarmTtsRenderer::speechDone, this, [this](bool ok) {
+        if (!m_ownVoice)
+            return;
+        if (ok || m_ownVoiceHeard) {
+            Platform::endVoice();
+            return;
+        }
+        // 一点声音都没出来：换系统 TTS 重说，呼救这类话不能哑掉
+        qWarning() << "自带的声音合成失败，改用系统 TTS";
+        m_ownVoice = false;
+        Platform::stopSpeaking();
+        if (Platform::canSpeak()) {
+            Platform::speak(m_ownVoiceText);
+            startSpeakTimer(m_ownVoiceText);
+        }
+    });
+    // 就绪后管理页的"没找到中文语音引擎"提示要收起来
+    connect(m_alarmTts, &AlarmTtsRenderer::readyChanged, this, [this] {
+        emit voiceChanged();
+    });
     m_alarmTts->start();
 #endif
 }
@@ -403,7 +434,10 @@ void DeviceVM::refreshToken()
 
 bool DeviceVM::audioReady() const
 {
-    // Android 侧问系统 TTS 是否可用（与 qtts 无关）
+#ifdef Q_OS_ANDROID
+    if (m_alarmTts && m_alarmTts->isReady())
+        return true;
+#endif
     if (Platform::isAndroid())
         return Platform::canSpeak();
     return m_tts && !m_tts->availableEngines().isEmpty();
@@ -483,6 +517,11 @@ bool DeviceVM::deviceOwner() const
 
 bool DeviceVM::chineseVoiceMissing() const
 {
+#ifdef Q_OS_ANDROID
+    // 有自带的声音就用不着系统引擎
+    if (m_alarmTts && m_alarmTts->isReady())
+        return false;
+#endif
     return Platform::chineseVoiceMissing();
 }
 
@@ -920,20 +959,30 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
         if (!manual && !emergency && !assistant && tag != QLatin1String("reminder-escalate")
                 && Platform::wasSpokenRecently(20000))
             return;
-        if (!Platform::canSpeak()) {
-            emit commandRejected(QStringLiteral("audio_unavailable"),
-                                 facadeErrorText(QStringLiteral("audio_unavailable")));
-            return;
+#ifdef Q_OS_ANDROID
+        // 先占住播放器再合成：从现在起就算"正在说话"，闹钟会让路
+        m_ownVoice = m_alarmTts && m_alarmTts->isReady();
+        if (m_ownVoice) {
+            m_ownVoiceText = text;
+            m_ownVoiceHeard = false;
+            Platform::beginVoice();
+            m_ownVoice = m_alarmTts->speak(text);
+            if (!m_ownVoice)
+                Platform::stopSpeaking();
         }
-        Platform::speak(text);
+#endif
+        if (!m_ownVoice) {
+            // 模型还在加载（刚打开 App 的几秒）或没加载起来：系统 TTS 顶上
+            if (!Platform::canSpeak()) {
+                emit commandRejected(QStringLiteral("audio_unavailable"),
+                                     facadeErrorText(QStringLiteral("audio_unavailable")));
+                return;
+            }
+            Platform::speak(text);
+        }
         m_speaking = true;
         emit audioChanged();
-        // 按字数估时长（200ms/字，最长 20s）：到六成时开始问系统念完没有，
-        // 念完就复位 speaking，既不会还在念就开麦，也不会念完了还让老人干等。
-        // 语速慢的时候每个字占的时间更长：0.75 倍速 → 约 267ms/字（审计 PR #18 B-7）。
-        const double msPerChar = 200.0 / qBound(0.5, m_speechRate, 2.0);
-        m_speakClock.start();
-        m_speakTimer->start(qBound(900, int(text.length() * msPerChar * 0.6), 20000));
+        startSpeakTimer(text);
         return;
     }
 
@@ -946,9 +995,30 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
     m_tts->say(text);
 }
 
+// 多久以后开始问"念完没有"。念完就复位 speaking，既不会还在念就开麦，
+// 也不会念完了还让老人干等。
+void DeviceVM::startSpeakTimer(const QString &text)
+{
+    m_speakClock.start();
+    if (m_ownVoice) {
+        m_speakTimer->start(300);
+        return;
+    }
+    // 系统 TTS 刚开口时可能还答"没在念"，先按字数估时长（200ms/字，最长 20s），
+    // 到六成再问。语速慢的时候每个字占的时间更长：0.75 倍速 → 约 267ms/字
+    // （审计 PR #18 B-7）。
+    const double msPerChar = 200.0 / qBound(0.5, m_speechRate, 2.0);
+    m_speakTimer->start(qBound(900, int(text.length() * msPerChar * 0.6), 20000));
+}
+
 void DeviceVM::stopSpeaking()
 {
     if (Platform::isAndroid()) {
+#ifdef Q_OS_ANDROID
+        if (m_alarmTts)
+            m_alarmTts->stopSpeaking();
+#endif
+        m_ownVoice = false;
         Platform::stopSpeaking();
         if (m_speaking) {
             m_speaking = false;

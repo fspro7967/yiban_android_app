@@ -2,6 +2,7 @@
 
 #include "platform.h"
 #include "voice/kws_logic.h"
+#include "voice/number_range.h"
 #include "voice/voice_engine.h"
 
 #include <QCoreApplication>
@@ -671,6 +672,15 @@ QString VoiceVM::cleanForSpeech(const QString &text, int maxChars)
     static const QRegularExpression decimal(QStringLiteral("(?<=\\d)[.．](?=\\d)"));
     out.replace(decimal, QStringLiteral("点"));
 
+    // "1~2片""8点-9点"是区间：波浪线后面会被当噪音删掉，剂量就成了"12片"
+    out = NumberRange::toWords(out);
+    // 剩下的横线：行首的是列表记号，两边有空格的是停顿
+    static const QRegularExpression bullet(
+        QStringLiteral("^[ \\t]*[-•][ \\t]+"), QRegularExpression::MultilineOption);
+    out.remove(bullet);
+    static const QRegularExpression spacedDash(QStringLiteral("[ \\t]+[-–—]+[ \\t]+"));
+    out.replace(spacedDash, QStringLiteral("，"));
+
     // "1 片"的空格不是停顿，别念成"1，片"
     static const QRegularExpression numberGap(QStringLiteral(
         "(?<=\\d)[ \\t]+(?=\\p{Han})|(?<=\\p{Han})[ \\t]+(?=\\d)"));
@@ -686,6 +696,10 @@ QString VoiceVM::cleanForSpeech(const QString &text, int maxChars)
     out.replace(stop, QStringLiteral("。"));
     static const QRegularExpression pause(QStringLiteral("[：:、,，\\s]+"));
     out.replace(pause, QStringLiteral("，"));
+    // 剩下的符号删掉；夹在两个数字中间的留个停顿，不然两个数会连成一个
+    static const QRegularExpression between(
+        QStringLiteral("(?<=\\d)[~～\\^\\|\\\\/]+(?=\\d)"));
+    out.replace(between, QStringLiteral("，"));
     out.remove(QRegularExpression(QStringLiteral("[~～\\^\\|\\\\/]+")));
     out.remove(QRegularExpression(QStringLiteral("^[，。]+")));
     out.remove(QRegularExpression(QStringLiteral("[，]+$")));

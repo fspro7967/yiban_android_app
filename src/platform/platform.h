@@ -61,12 +61,18 @@ void cancelNotification(int id);
 bool canUseFullScreenIntent();
 void openFullScreenIntentSettings();
 
-// 语音播报。Android 走系统 TTS（闹钟响铃时 Qt 进程可能已经不在，
+// 系统 TTS 播报，自带声音用不了时的备用。Android 走系统 TTS（闹钟响铃时 Qt 进程可能已经不在，
 // 且 qtts 在多数国产 ROM 上找不到引擎），桌面是静默空实现。
 void speak(const QString &text);
+// 用 App 自带的声音说话：beginVoice 让别的声音停下，随后边合成边 writeVoice，
+// 送完调 endVoice。isSpeaking() 从 beginVoice 起为真，到真的放完为止；
+// 中途用 stopSpeaking 打断。桌面都是空实现。
+void beginVoice();
+void writeVoice(const QByteArray &pcm, int sampleRate); // int16 单声道
+void endVoice();
 void stopSpeaking();
 bool canSpeak();
-bool isSpeaking(); // 系统 TTS 是否还在念（桌面恒为 false）
+bool isSpeaking(); // 自带声音或系统 TTS 是否还在念（桌面恒为 false）
 // 最近 withinMs 毫秒内是否刚播报过：闹钟服务念过之后界面不再重复念同一句。
 bool wasSpokenRecently(int withinMs);
 // 播报语速（B2-7）：Android 立即更新已初始化的 TextToSpeech；桌面更新 QTextToSpeech。

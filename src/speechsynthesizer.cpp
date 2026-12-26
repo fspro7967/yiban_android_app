@@ -15,38 +15,31 @@
 
 namespace {
 
-// 模型是中文 VITS，用 lexicon.txt + tokens.txt 做前端，
-// 不需要 espeak-ng-data（那只有 Piper 英文 / kokoro 等模型才要）。
-constexpr char kModelFileName[]   = "model.onnx";
+// 模型是 Matcha（标贝中文女声，22.05 kHz）：声学模型出频谱，声码器再转成声音。
+// 用 lexicon.txt + tokens.txt 做前端，不需要 espeak-ng-data。
+constexpr char kModelFileName[]   = "model-steps-3.onnx";
+constexpr char kVocoderFileName[] = "vocos-22khz-univ.onnx";
 constexpr char kLexiconFileName[] = "lexicon.txt";
 constexpr char kTokensFileName[]  = "tokens.txt";
 
-// 文本正规化用的规则 FST。刻意只用这三个单独的 .fst，
-// **不用** 172.3 MB 的 rule.far —— 官方文档对该模型也只传这三个。
-// 见 third_party/sherpa-onnx/README.md。
+// 文本正规化用的规则 FST：电话、日期、数字。
 constexpr char kRuleFstNames[] = "phone.fst,date.fst,number.fst";
 
 // 后端线程数：留给 whisper 与界面一些余量（whisper 自己用 4 线程）。
 constexpr int kNumThreads = 2;
 
-// 发音人（0–173）。34 号节奏稳、起伏明显，吐字在候选里也算清楚；
-// 0 号几乎是最慢、最平的，听起来拖沓。备选 56、157（更平、更慢）。
-// 换人改这里即可，换完要实际听一遍，重点听"一片"。
-constexpr int kSpeakerId = 34;
-
-// 合成的随机程度。VITS 默认 0.667 / 0.8，同一句每次的快慢和句尾高低都不一样；
-// 降到这里基本稳定，起伏也没有变平。不要写 0：C API 会当成"没填"换回默认值。
-constexpr float kNoiseScale  = 0.333f;
-constexpr float kNoiseScaleW = 0.333f;
+// 合成的随机程度，用模型默认值，试听时听的就是它。
+// 不要写 0：C API 会当成"没填"换回默认值。
+constexpr float kNoiseScale = 0.667f;
 
 // PCM 队列的排空节奏：每 20 ms 放出一批。
 constexpr int kDrainIntervalMs = 20;
 
-// 每拍最多放出 16 KiB ≈ 1 秒的 8 kHz int16 音频，远快于真实播放速度，
+// 每拍最多放出 16 KiB ≈ 0.37 秒的 22.05 kHz int16 音频，远快于真实播放速度，
 // 因此正常路径下队列几乎总是空的，上限只作为安全阀存在。
 constexpr int kDrainChunkBytes = 16 * 1024;
 
-// 待播 PCM 上限。8 kHz int16 单声道 = 16 KB/s，2 MiB ≈ 2 分钟音频。
+// 待播 PCM 上限。22.05 kHz int16 单声道 = 44 KB/s，2 MiB ≈ 47 秒音频。
 // 超过它说明播放端停滞了，此时提前结束合成比让内存无限增长更安全。
 constexpr int kMaxQueuedPcmBytes = 2 * 1024 * 1024;
 
@@ -69,8 +62,7 @@ double speechSpeed()
 
 QString SpeechSynthesizer::voiceTag()
 {
-    return QStringLiteral("%1/%2/%3/%4").arg(kSpeakerId).arg(kNoiseScale).arg(kNoiseScaleW)
-        .arg(speechSpeed());
+    return QStringLiteral("matcha-baker/%1/%2").arg(kNoiseScale).arg(speechSpeed());
 }
 
 SpeechSynthesizer::SpeechSynthesizer(QObject *parent)
@@ -101,18 +93,20 @@ bool SpeechSynthesizer::init(const QString &modelDir)
     const QString dir = QDir::cleanPath(modelDir);
 
     const QString modelFile   = dir + QLatin1Char('/') + QLatin1String(kModelFileName);
+    const QString vocoderFile = dir + QLatin1Char('/') + QLatin1String(kVocoderFileName);
     const QString lexiconFile = dir + QLatin1Char('/') + QLatin1String(kLexiconFileName);
     const QString tokensFile  = dir + QLatin1Char('/') + QLatin1String(kTokensFileName);
 
-    for (const QString &path : {modelFile, lexiconFile, tokensFile}) {
+    for (const QString &path : {modelFile, vocoderFile, lexiconFile, tokensFile}) {
         if (!QFileInfo::exists(path)) {
             emit failed(QStringLiteral("TTS 模型文件缺失: %1").arg(path));
             return false;
         }
     }
 
-    // 存成成员：这两个 QByteArray 必须活到 SherpaOnnxCreateOfflineTts() 返回之后。
+    // 存成成员：这几个 QByteArray 必须活到 SherpaOnnxCreateOfflineTts() 返回之后。
     m_modelFile   = modelFile.toUtf8();
+    m_vocoderFile = vocoderFile.toUtf8();
     m_lexiconFile = lexiconFile.toUtf8();
     m_tokensFile  = tokensFile.toUtf8();
 
@@ -130,20 +124,19 @@ bool SpeechSynthesizer::init(const QString &modelDir)
     SherpaOnnxOfflineTtsConfig config;
     std::memset(&config, 0, sizeof(config));
 
-    config.model.vits.model      = m_modelFile.constData();
-    config.model.vits.lexicon    = m_lexiconFile.constData();
-    config.model.vits.tokens     = m_tokensFile.constData();
-    config.model.vits.data_dir   = nullptr;    // 中文 VITS 不需要 espeak-ng-data
-    config.model.vits.noise_scale   = kNoiseScale;
-    config.model.vits.noise_scale_w = kNoiseScaleW;
-    config.model.vits.length_scale  = 1.0f;    // 1.0 = 正常语速
+    config.model.matcha.acoustic_model = m_modelFile.constData();
+    config.model.matcha.vocoder        = m_vocoderFile.constData();
+    config.model.matcha.lexicon        = m_lexiconFile.constData();
+    config.model.matcha.tokens         = m_tokensFile.constData();
+    config.model.matcha.noise_scale    = kNoiseScale;
+    config.model.matcha.length_scale   = 1.0f;    // 1.0 = 正常语速
     config.model.num_threads = kNumThreads;
     config.model.debug = 0;
     config.model.provider = "cpu";
 
     config.rule_fsts = m_ruleFsts.constData();
-    config.rule_fars = nullptr;      // 刻意不用 rule.far
-    config.max_num_sentences = 1;    // 我们已经按句切好，每次只喂一句
+    config.rule_fars = nullptr;
+    config.max_num_sentences = 1;    // 每合成一小句就回调一次，边合成边放
     config.silence_scale = 0.2f;
 
     m_tts = SherpaOnnxCreateOfflineTts(&config);
@@ -153,9 +146,7 @@ bool SpeechSynthesizer::init(const QString &modelDir)
     }
 
     m_sampleRate = SherpaOnnxOfflineTtsSampleRate(m_tts);
-    const int numSpeakers = SherpaOnnxOfflineTtsNumSpeakers(m_tts);
-    qDebug() << "TTS 模型加载成功 sampleRate=" << m_sampleRate
-             << "speakers=" << numSpeakers;
+    qDebug() << "TTS 模型加载成功 sampleRate=" << m_sampleRate;
     return true;
 }
 
@@ -277,9 +268,19 @@ void SpeechSynthesizer::drainQueue()
     if (m_drainPaused)
         return;
 
+    // stop() 之后上一句的 worker 可能还没退出：它晚到的声音和"合成完了"都不能算数，
+    // 否则会当成下一句的，下一句还没开始就被判定念完。
+    const bool cancelled = m_generationId.load() <= m_cancelUpTo.load();
+
+    // 必须先看"收尾了没有"再看队列：反过来的话，worker 在两次检查之间送完最后一段并收尾，
+    // 那一段（剂量往往在最后）就丢了。
+    const bool done = m_generationDone.load();
+
     QByteArray ready;
     {
         QMutexLocker locker(&m_pcmMutex);
+        if (cancelled)
+            m_pcmQueue.clear();
         if (!m_pcmQueue.isEmpty()) {
             // qMin 是单模板参数，两个实参必须是同一类型，这里显式指定 qsizetype。
             const qsizetype take = qMin<qsizetype>(m_pcmQueue.size(), kDrainChunkBytes);
@@ -294,9 +295,12 @@ void SpeechSynthesizer::drainQueue()
     }
 
     // 队列已空：若本次生成也收尾了，这一句才算真正结束
-    if (m_generationDone.load()) {
+    if (done) {
         m_generationDone.store(false);
-        finishCurrentSentence();
+        if (!cancelled)
+            finishCurrentSentence();
+    } else if (m_generationDone.load()) {
+        return;   // 刚刚才收尾，最后一段可能还在队列里，下一拍再看
     }
 
     tryStartWorker();
@@ -388,7 +392,6 @@ void SpeechSynthesizer::generateInWorker(SpeechSynthesizer *self, QString senten
         // sherpa 的 speed 是倍率。改语速会重排闹钟并重新合成，下一条提醒就生效。
         cfg.speed = static_cast<float>(speechSpeed());
         cfg.silence_scale = 0.2f;   // 句间停顿，逐句播放时衔接更自然
-        cfg.sid = kSpeakerId;
 
         const QByteArray utf8 = sentence.toUtf8();
 
@@ -408,10 +411,11 @@ void SpeechSynthesizer::generateInWorker(SpeechSynthesizer *self, QString senten
 
     // 收尾只在仍属当前代次时生效，避免污染下一句的状态。
     if (self->m_generationId.load() == generationId) {
-        self->m_generationDone.store(true);
         // 被取消或溢出都不算「合成失败」，两者各有自己的上报路径。
         self->m_generateFailed.store(!generated && !cancelled
                                      && !self->m_overflowed.load());
+        // 最后才置位：drain 看到它就去读上面的结果
+        self->m_generationDone.store(true);
     }
 
     // 最后才放开串行锁：上面的收尾必须先于下一句的开始。

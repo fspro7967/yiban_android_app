@@ -280,7 +280,8 @@ qml 页面 ──调用──▶ ReminderVM / PlanVM / RecordVM / SyncVM / Devic
   和真实数据域分开，切换演示模式不会互相覆盖。
   设备级设置（语音开关、夜间安静、服务器地址、配对 token）已用 `QSettings` 落盘
   （`src/comm/app_settings.cpp`），重启后保持；字号档位仍只在内存里，属 QML 侧状态。
-- 语音依赖设备 TTS 引擎；`AndroidManifest.xml` 已加 Android 11+ 的 `TTS_SERVICE` 查询声明。
+- 提醒和助手都用 App 自带的声音（`src/alarm_tts.*`，模型见 `third_party/sherpa-onnx/README.md`），不依赖手机的 TTS 引擎。
+  刚打开 App 的几秒模型还在加载，这时说话走系统 TTS。**模型的训练数据仅限非商业用途**，商用或上架前必须更换。
 - 设置页的「叫一声就应」是唤醒词监听（AG2 · S4）：默认关闭，打开后会在本机听「小伴小伴」，
   喊一声应「我在」，接着说一句话会识别成文字并转给对话助手。答完会接着听下一句，不用每句都喊；
   8 秒没人说话、说「不聊了」、到点提醒就结束（另有 30 轮的兜底上限），要再喊一声。
@@ -322,7 +323,7 @@ qml 页面 ──调用──▶ ReminderVM / PlanVM / RecordVM / SyncVM / Devic
 | 关机重启后继续提醒 | `BOOT_COMPLETED` → 按影子记录重排 | 否 |
 | 紧急呼救 | `ACTION_CALL` 拨号，失败降级短信，再失败提示播 120 | 电话/短信 |
 | 老人机模式 | `startLockTask()`（无设备管理员时是系统“屏幕固定”） | 否 |
-| 语音播报 | `QTextToSpeech`（系统 TTS），夜间安静只静音“到点自动播报” | 否 |
+| 语音播报 | App 自带的声音（离线 Matcha 模型），用不了时才走系统 TTS；桌面是 `QTextToSpeech`。夜间安静只静音“到点自动播报” | 否 |
 
 首次启动会申请通知权限；配对成功后依次申请电话、短信权限（错开 1 秒，系统一次只处理一个弹窗）。
 精确闹钟权限被拒时自动退化成非精确闹钟（可能晚几分钟），并在设置页提示去打开。

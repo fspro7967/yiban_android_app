@@ -684,6 +684,21 @@ void TestVoiceVM::cleanForSpeech_data()
     row("fraction", "吃 3 / 4 片", "吃4分之3片");
     row("bloodPressure", "血压130/80", "血压130，80");
     row("list", "1. 吃降压药\n2. 量血压", "1，吃降压药。2，量血压");
+    row("rangeTilde", "一次1~2片", "一次1到2片");
+    row("rangeDash", "每天 2-3 次", "每天2到3次");
+    row("rangeClock", "8:00-9:30量血压", "8点到9点30分量血压");
+    row("rangeHundreds", "喝水100~200毫升", "喝水100到200毫升");
+    row("rangeHundreds2", "每次50～100毫升", "每次50到100毫升");
+    row("rangePressure", "血压120~140", "血压120到140");
+    row("rangeUnits", "每次5mg-10mg", "每次5mg到10mg");
+    row("rangeWeekday", "周一~周五", "周一到周五");
+    row("rangeOvernight", "22:00~6:00安静", "22点到6点安静");
+    row("tildeNotRange", "比分200~100", "比分200，100");
+    row("notRange", "2026-12-26，电话020-8711", "2026-12-26，电话020-8711");
+    row("clockThenDose", "早上8:00 - 1片", "早上8点，1片");
+    row("nameThenDose", "维生素B12 - 1片", "维生素B12，1片");
+    row("monthDay", "12-26上午复查", "12-26上午复查");
+    row("bullets", "早上 8:00\n- 12:00\n- 18:00", "早上8点。12点。18点");
     row("notClock", "比例1:2", "比例1，2");
     // 超过 40 字：退到整句；第一句太短时退到逗号，别只剩一声"好的"
     row("cutAtSentence",

@@ -186,7 +186,7 @@ if(YIBAN_SKIP_BLE)
     add_compile_definitions(YIBAN_NO_BLUETOOTH)
 endif()
 
-# 离线语音链路（模型提取 → sherpa-onnx 合成 → 到点播报 WAV）只在 Android 编译：
+# 离线语音链路（模型提取 → sherpa-onnx 合成 → 到点播报 WAV / 现场说话）只在 Android 编译：
 # speechsynthesizer.cpp 直接调 sherpa 的 C API，桌面构建没有这个库。
 # 桌面构建上 DeviceVM 对 AlarmTtsRenderer 的引用也用 Q_OS_ANDROID 屏蔽（见 device_vm.cpp），
 # 桌面上到点播报本来就是空实现（platform.cpp 桌面 stub）。
@@ -200,6 +200,7 @@ if(ANDROID)
             src/alarm_tts.h
             src/alarm_tts.cpp
             src/voice/tts_text.h
+            src/voice/number_range.h
             src/voice/tts_text.cpp
             # AG2 · S4 唤醒词：sherpa-onnx 的 KeywordSpotter，只在 Android 编
             src/voice/kws_engine.h

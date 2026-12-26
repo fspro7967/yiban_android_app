@@ -49,6 +49,7 @@ public final class YibanPlatform {
 
     private static TextToSpeech sTts;
     private static volatile boolean sTtsReady;
+    private static volatile boolean sTtsFailed;
     private static String sTtsPending;
     /** 引擎未就绪时暂存的待播文案的完成回调（见 speakText）。 */
     private static Runnable sTtsPendingDone;
@@ -255,10 +256,31 @@ public final class YibanPlatform {
         }
     }
 
-    // ---------------------------------------------------------------- 语音播报（TTS）
+    // ---------------------------------------------------------------- 语音播报
 
     /**
-     * 到点播报走系统 TTS，不走 Qt 的 QTextToSpeech。
+     * 要用 App 自带的声音说话了：别的声音都让开。随后用 voiceWrite 送 PCM，
+     * 送完调 voiceEnd。从这一刻起 isSpeaking() 就是 true，直到真的放完。
+     */
+    public static void voiceBegin() {
+        // 先占住再停系统 TTS：中间不能有"没人在说话"的空档，不然闹钟会插进来念
+        VoicePlayer.begin();
+        stopSystemTts();
+        AlarmService.yieldToSpeech();
+        sSpokenAt = SystemClock.elapsedRealtime();
+    }
+
+    public static void voiceWrite(byte[] pcm, int sampleRate) {
+        VoicePlayer.write(pcm, sampleRate);
+    }
+
+    public static void voiceEnd() {
+        VoicePlayer.end();
+    }
+
+    /**
+     * 系统 TTS：自带的声音用不了（模型还没加载好、合成失败）时的备用。
+     * 不走 Qt 的 QTextToSpeech。
      *
      * 两个理由：
      *   1. 闹钟响的时候 Qt 进程可能已经被系统回收，QTextToSpeech 根本不存在；
@@ -329,6 +351,7 @@ public final class YibanPlatform {
                 }
             });
             if (!fromAlarm) {
+                VoicePlayer.stop();
                 AlarmService.yieldToSpeech();
             }
             sTts.speak(text.trim(), TextToSpeech.QUEUE_FLUSH, null, "yiban");
@@ -360,8 +383,11 @@ public final class YibanPlatform {
         sSpokenAt = SystemClock.elapsedRealtime();
     }
 
-    /** 系统 TTS 此刻正在出声。不含"等引擎就绪"的那句：没有引擎的手机上它会一直等着。 */
+    /** 自带声音或系统 TTS 此刻正在出声。不含"等引擎就绪"的那句：没有引擎的手机上它会一直等着。 */
     static boolean isTtsSpeaking() {
+        if (VoicePlayer.isActive()) {
+            return true;
+        }
         try {
             return sTts != null && sTtsReady && sTts.isSpeaking();
         } catch (Exception e) {
@@ -371,7 +397,7 @@ public final class YibanPlatform {
 
     /** 还有话没念完（含引擎还在初始化、排队等着念的那句）。 */
     public static boolean isSpeaking() {
-        if (sTtsPending != null) {
+        if (sTtsPending != null || VoicePlayer.isActive()) {
             return true;
         }
         try {
@@ -382,6 +408,12 @@ public final class YibanPlatform {
     }
 
     public static void stopSpeaking() {
+        VoicePlayer.stop();
+        stopSystemTts();
+    }
+
+    /** 只停系统 TTS。闹钟服务停自己念的那句时用，别把自带声音正在说的话掐掉。 */
+    static void stopSystemTts() {
         if (sTts != null) {
             try {
                 sTts.stop();
@@ -443,8 +475,23 @@ public final class YibanPlatform {
         }
         try {
             final Context app = ctx.getApplicationContext();
+            sTtsFailed = false;
             sTts = new TextToSpeech(app, status -> {
-                if (status != TextToSpeech.SUCCESS || sTts == null) {
+                if (status != TextToSpeech.SUCCESS) {
+                    // 没有能用的引擎。排队等着的那句放掉，否则 isSpeaking() 一直为真，
+                    // 麦克风就一直不开。下次要说话时会再试一次。
+                    sTtsReady = false;
+                    sTtsFailed = true;
+                    sTts = null;
+                    final Runnable done = sTtsPendingDone;
+                    sTtsPending = null;
+                    sTtsPendingDone = null;
+                    if (done != null) {
+                        done.run();
+                    }
+                    return;
+                }
+                if (sTts == null) {
                     sTtsReady = false;
                     return;
                 }
@@ -470,6 +517,9 @@ public final class YibanPlatform {
                     speakText(app, pending, pendingDone, sTtsPendingFromAlarm);
                 }
             });
+            if (sTtsFailed) {
+                sTts = null; // 一个引擎都没装时，失败回调在构造函数里就来了
+            }
         } catch (Throwable t) {
             sTts = null;
             sTtsReady = false;

@@ -19,7 +19,7 @@ App 侧接口见 `src/vm/voice_vm.h`（语音门面）和 `src/voice/voice_engin
 
 | 能力 | 现状（代码位置） | 结论 |
 |---|---|---|
-| **合成 TTS** | `SpeechSynthesizer`（sherpa-onnx + vits-icefall-zh-aishell3，离线）→ `AlarmTts` 预渲染到点播报；其他播报走系统 TTS（`DeviceVM::doSpeak`） | 已有，**不要重写** |
+| **合成 TTS** | `SpeechSynthesizer`（sherpa-onnx + matcha-icefall-zh-baker，离线）→ `AlarmTts` 预渲染到点播报，也负责其他播报（`DeviceVM::doSpeak`）；系统 TTS 只作备用 | 已有，**不要重写** |
 | **识别 ASR** | 系统 `SpeechRecognizer`（B2-9，`YibanPlatform.startListening` / `Platform::startVoiceListening`），3 秒超时；**只用于提醒页的语音确认**，结果由 `DeviceVM::onVoiceResult` 独占 | 已有，但**还不能给对话用**：唤醒后的整句识别需要按调用方分发结果（#17 审计 P1-1） |
 | **唤醒词 KWS** | ✅ `src/voice/kws_engine.*` + `AudioCapture.java`（PR #17 已合）；PR #18（待合）：接线、模型进 assets、设置页开关，真机已能喊醒 | #18 还有必改项没做完 |
 | **语音门面** | ✅ `src/vm/voice_vm.*`（PR #14/#15 已合），引擎工厂在 main 上返回 `NullEngine`，PR #18 在 Android 上换成 `KwsEngine` | 已有 |
@@ -30,8 +30,7 @@ App 侧接口见 `src/vm/voice_vm.h`（语音门面）和 `src/voice/voice_engin
 - `kws_demo.py` + 这一层的 KWS 接入 = **主交付**（S4 的"全天候监听"完全依赖它）
 - `asr_demo.py` 是**对照验证**用的：确认 paraformer 和仓库里的 whisper（未编进工程）在中文短句上谁更好；
   更准的那个才该进 `VoiceVM`（这是选型依据，不是替代品）
-- `tts_demo.py` 同理：现有 vits-icefall-zh-aishell3 已经能用，只有当 S5 的"2 男 2 女"过不了时
-  才考虑换 vits-zh-ll
+- `tts_demo.py` 同理。App 12/26 已换成 matcha-icefall-zh-baker，选型对比见 `tools/tts_compare/`
 
 ## 装什么
 

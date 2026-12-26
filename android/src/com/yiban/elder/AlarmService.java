@@ -56,7 +56,7 @@ public class AlarmService extends Service {
     private int savedDndFilter = -1;
     private boolean started = false;
 
-    /** 系统 TTS 正在说别的话时，播报最多等这么久。 */
+    /** App 正在说别的话时，播报最多等这么久。 */
     private static final long SPEECH_WAIT_MAX_MS = 20_000L;
     private static final long SPEECH_POLL_MS = 300L;
     /** 说话确认最长约 12 秒；到这个时间还没放开就自己恢复。 */
@@ -110,8 +110,10 @@ public class AlarmService extends Service {
             if (announcing || holding) {
                 return; // 上一条念完、或说话确认结束后会接着排下一条
             }
-            // 系统 TTS 正在说话（提醒页、助手、呼救）：等它说完再放，铃声也先停着
-            if (YibanPlatform.isTtsSpeaking() && speechWaitedMs < SPEECH_WAIT_MAX_MS) {
+            // App 正在说话（提醒页、助手、呼救）：等它说完再放，铃声也先停着
+            // 自带声音一定会结束，等到底；系统 TTS 的状态不可靠，最多等 20 秒
+            if (VoicePlayer.isActive()
+                    || (YibanPlatform.isTtsSpeaking() && speechWaitedMs < SPEECH_WAIT_MAX_MS)) {
                 duckRing();
                 speechWaitedMs += SPEECH_POLL_MS;
                 handler.postDelayed(this, SPEECH_POLL_MS);
@@ -201,14 +203,14 @@ public class AlarmService extends Service {
             releaseAnnouncementPlayer();
             if (announcingByTts) {
                 announcingByTts = false;
-                YibanPlatform.stopSpeaking();
+                YibanPlatform.stopSystemTts();
             }
         }
         duckRing();
     }
 
     /**
-     * 界面要用系统 TTS 说话了（"再听一遍"、助手、呼救）：停掉正在放的录音，
+     * 界面要说话了（"再听一遍"、助手、呼救）：停掉正在放的录音，
      * 铃声先停着，等那句说完再恢复。可以从任意线程调用；没在响铃时什么都不做。
      */
     static void yieldToSpeech() {
@@ -219,6 +221,9 @@ public class AlarmService extends Service {
         service.handler.post(() -> {
             if (!service.started) {
                 return;
+            }
+            if (service.announcingByTts && VoicePlayer.isActive()) {
+                YibanPlatform.stopSystemTts(); // 刚好同时开口：让界面那句说
             }
             service.announcing = false;
             service.announcingByTts = false;
@@ -244,7 +249,7 @@ public class AlarmService extends Service {
                 service.stopEverything(true);
             } else if (service.announcing && service.announcingId == id) {
                 if (service.announcingByTts) {
-                    YibanPlatform.stopSpeaking();
+                    YibanPlatform.stopSystemTts();
                 }
                 service.finishAnnouncement(service.announceToken);
             }
@@ -578,7 +583,7 @@ public class AlarmService extends Service {
         // 只停自己念的：点"完成"时界面可能正在说"记下了"，不能一起掐掉
         if (announcingByTts) {
             announcingByTts = false;
-            YibanPlatform.stopSpeaking();
+            YibanPlatform.stopSystemTts();
         }
         restoreDnd();
         if (wakeLock != null && wakeLock.isHeld()) {
