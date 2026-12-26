@@ -61,15 +61,17 @@ sha256 `426db2c6acfb51e02143aece67c45779fae699d961c7c26ccf6f1388fdeaa2df`）。
 
 ## 配套的 TTS 模型
 
-模型在 `android/assets/models/tts-vits-icefall-zh-aishell3/`，**随仓库提交**。来源：
+模型在 `android/assets/models/tts-matcha-icefall-zh-baker/`，**随仓库提交**，共约 126 MB。
+22.05 kHz，单一女声。来源都是 `sherpa-onnx` 的 release：
 
-`sherpa-onnx` release tag `tts-models` 的 `vits-icefall-zh-aishell3.tar.bz2`
-（31,559,701 B，sha256 `ab468db3a3308cdd861495e0db2f25d79418a0c00639f74944c7cdf5dd8c6ec1`）。
+| 文件 | release tag | 字节数 | sha256 |
+|---|---|---:|---|
+| `matcha-icefall-zh-baker.tar.bz2`（声学模型、词典、规则） | `tts-models` | 75,447,964 | `5708a0b818481bc1b3c00c5a6af60b59f37729ae21465aeeb10384a534414ef3` |
+| `vocos-22khz-univ.onnx`（声码器） | `vocoder-models` | 53,884,024 | `0574a135aa1db2de6e181050db2ec528496cacd4a4701fc5d7faf9f9804c0081` |
 
-**归档里有一个 172.3 MB 的 `rule.far` 被刻意剔除**：归档解压后共 203.59 MB，
-但官方文档对该模型只传
-`--tts-rule-fsts=phone.fst,date.fst,number.fst`，**从不引用 `rule.far`**。
-剔除后模型为 31.24 MB（`model.onnx` 29.07 MB + `lexicon.txt` 1.95 MB + 其余）。
+归档里的 `dict/` 没有放进来：1.13.7 的 `dict_dir` 是不再使用的旧字段。
 
-`C API` 的 `SherpaOnnxOfflineTtsConfig` 同时提供 `rule_fsts` 与 `rule_fars` 两个
-独立字段，本项目只用 `rule_fsts`。
+**训练数据（标贝）仅限非商业用途**，见模型目录里的 `README.md`。App 要商用或上架，必须换模型。
+
+12/26 之前用的是 `vits-icefall-zh-aishell3`（8 kHz，174 个发音人），音质像打电话，
+需要时从 git 历史找回。对比试听的工具见 `tools/tts_compare/`。
