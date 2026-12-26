@@ -401,15 +401,16 @@ ApplicationWindow {
         function onCommandRejected(code, message) { toast.show(message) }
 
         // 确认流程的播报放在这里，不放在后台的对话卡片里：语音说的话不一定开着那一页。
-        // tag 用 manual，夜间安静也放行，老人能听见确认问题。
-        function onPlanClarify(question) { DeviceVM.speak(question, "manual") }
-        function onPlanProposed(reply) { DeviceVM.speak(reply, "manual") }
+        // tag 用 manual，夜间安静也放行，老人能听见确认问题；-ask 表示念完直接听回答，
+        // -chat 表示喊醒后还在聊就接着听下一句。
+        function onPlanClarify(question) { DeviceVM.speak(question, "manual-ask") }
+        function onPlanProposed(reply) { DeviceVM.speak(reply, "manual-ask") }
         function onPlanConfirmed(message) {
-            DeviceVM.speak(message, "manual")
+            DeviceVM.speak(message, "manual-chat")
             toast.show(message)
         }
         function onPlanCancelled(message) {
-            DeviceVM.speak(message, "manual")
+            DeviceVM.speak(message, "manual-chat")
             toast.show(message)
         }
 
@@ -419,7 +420,7 @@ ApplicationWindow {
         // crisisConfirmed 才进 startCrisisSos；点"不用"或回答"不用"→ crisisCancelled。
         function onCrisisDetected(text, reply) {
             crisisConfirm.show(reply)
-            DeviceVM.speak(reply, "sos")
+            DeviceVM.speak(reply, "sos-ask")
         }
         function onCrisisConfirmed() {
             crisisConfirm.hide()

@@ -674,7 +674,8 @@ Result parse(const QString &text, const QString &today)
         out.confirmText = question;
         return out;
     };
-    if (looksLikeManage(s.text))
+    out.manage = looksLikeManage(s.text);
+    if (out.manage)
         return ask(QStringLiteral("我还不会取消或修改提醒，请到\"提醒\"页里改。"));
     if (!s.has(triggerRe()))
         return out;
@@ -738,6 +739,13 @@ Result parse(const QString &text, const QString &today)
 
     s.take(RE_("(?<=\\x{1})的"));  // "早上八点的降压药"
     QString title = s.rest();
+    // "降压药的提醒调到晚上八点""把提醒我吃药的时间改到九点""提醒我吃药那条删掉"：
+    // 剩下的名字以"改到""那条删掉"结尾，说的是改旧的。当成新建会多出一条，旧的还在响。
+    if (title.contains(RE_("(?:改到|改成|改为|调到|调成|挪到|换到|换成|推迟到|提前到)$"
+                           "|(?:那[条个次]|的)(?:删掉|删了|删除|取消|去掉|关掉)了?$"))) {
+        out.manage = true;
+        return ask(QStringLiteral("我还不会取消或修改提醒，请到\"提醒\"页里改。"));
+    }
     // "降压药记得吃" → "吃降压药"
     static const QRegularExpression verbLast(QStringLiteral("^([^吃喝服]+)([吃喝])$"));
     title.replace(verbLast, QStringLiteral("\\2\\1"));

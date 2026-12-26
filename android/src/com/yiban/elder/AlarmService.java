@@ -18,6 +18,9 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
 
+import java.util.ArrayDeque;
+import java.util.HashSet;
+
 /**
  * 到点提醒的"发声体"。
  *
@@ -53,8 +56,44 @@ public class AlarmService extends Service {
     private int savedDndFilter = -1;
     private boolean started = false;
 
-    /** 播报结束后把铃声恢复回来（播报期间暂停铃声用的）。 */
-    private final Runnable ringDuckRestore = this::restoreRing;
+    /** 系统 TTS 正在说别的话时，播报最多等这么久。 */
+    private static final long SPEECH_WAIT_MAX_MS = 20_000L;
+    private static final long SPEECH_POLL_MS = 300L;
+    /** 说话确认最长约 12 秒；到这个时间还没放开就自己恢复。 */
+    private static final long HOLD_MAX_MS = 15_000L;
+
+    /** 正在运行的服务，给 yieldToSpeech() 用。 */
+    private static volatile AlarmService sRunning;
+
+    /** 一条待播的提醒：优先放离线 WAV，没有就用系统 TTS 念 text。 */
+    private static final class Announcement {
+        final long id;
+        final String text;
+        final String audioPath;
+
+        Announcement(long id, String text, String audioPath) {
+            this.id = id;
+            this.text = text;
+            this.audioPath = audioPath;
+        }
+    }
+
+    // 播报排队、一次只放一条（以下字段都只在主线程读写）。
+    // 两条提醒同一分钟到点时，不排队就会叠在一起，还会漏掉前一条。
+    private final ArrayDeque<Announcement> queue = new ArrayDeque<>();
+    private boolean announcing = false;
+    /** 每开始或结束一条就加一，让迟到的完成回调和兜底计时失效。 */
+    private int announceToken = 0;
+    private long speechWaitedMs = 0L;
+    /** 正在念的是哪一条；是不是用系统 TTS 念的。 */
+    private long announcingId = 0L;
+    private boolean announcingByTts = false;
+    private int lastStartId = 0;
+    private Announcement current;
+    /** 老人正在说话确认：先别出声，但排队的不丢。 */
+    private boolean holding = false;
+    /** 还在响、没处理的提醒。全处理完就停铃。 */
+    private final HashSet<Long> ringingIds = new HashSet<>();
 
     private final Runnable stopTask = new Runnable() {
         @Override
@@ -63,33 +102,155 @@ public class AlarmService extends Service {
         }
     };
 
+    private final Runnable holdTimeout = () -> setHolding(false);
+
     private final Runnable speakTask = new Runnable() {
         @Override
         public void run() {
-            // 播报文案的两条路，按可靠度排：
-            //   1. 离线预渲染 WAV（排程时由 C++ 侧用仓库自带模型合成好落盘）：
-            //      跟放铃声一样"读文件出声"，不依赖设备有没有 TTS 引擎；
-            //   2. 系统 TTS：WAV 缺失/损坏时的兜底。
-            // 两条路都会先把铃声压到 15%：铃声循环和播报同在闹铃流上，
-            // 同音量混音时播报完全听不清（真机反馈 bug #2）。
-            if (pendingAudioPath != null && !pendingAudioPath.isEmpty()
-                    && new java.io.File(pendingAudioPath).canRead()) {
-                duckRing();
-                playAnnouncement(pendingAudioPath);
-            } else if (pendingText != null) {
-                duckRing();
-                YibanPlatform.speakText(AlarmService.this, pendingText,
-                        AlarmService.this::restoreRing);
-                // 兜底：TTS 引擎异常时 onDone 不会回调，按字数估算强制恢复
-                long estimate = Math.min(15_000L,
-                        Math.max(2_000L, pendingText.length() * 220L));
-                handler.postDelayed(ringDuckRestore, estimate);
+            if (announcing || holding) {
+                return; // 上一条念完、或说话确认结束后会接着排下一条
             }
+            // 系统 TTS 正在说话（提醒页、助手、呼救）：等它说完再放，铃声也先停着
+            if (YibanPlatform.isTtsSpeaking() && speechWaitedMs < SPEECH_WAIT_MAX_MS) {
+                duckRing();
+                speechWaitedMs += SPEECH_POLL_MS;
+                handler.postDelayed(this, SPEECH_POLL_MS);
+                return;
+            }
+            speechWaitedMs = 0L;
+            Announcement next = queue.poll();
+            if (next == null) {
+                restoreRing();
+                return;
+            }
+            announce(next);
         }
     };
 
-    private String pendingText;
-    private String pendingAudioPath;
+    private void scheduleSpeak(long delayMs) {
+        handler.removeCallbacks(speakTask);
+        handler.postDelayed(speakTask, delayMs);
+    }
+
+    /**
+     * 播报文案的两条路，按可靠度排：
+     *   1. 离线预渲染 WAV（排程时由 C++ 侧用仓库自带模型合成好落盘）：
+     *      跟放铃声一样"读文件出声"，不依赖设备有没有 TTS 引擎；
+     *   2. 系统 TTS：WAV 缺失/损坏时的兜底。
+     * 两条路都会先把铃声暂停：铃声循环和播报同在闹铃流上，
+     * 同音量混音时播报完全听不清（真机反馈 bug #2）。
+     */
+    private void announce(Announcement item) {
+        announcing = true;
+        current = item;
+        announcingId = item.id;
+        announcingByTts = false;
+        final int token = ++announceToken;
+        duckRing();
+        if (!item.audioPath.isEmpty() && new java.io.File(item.audioPath).canRead()
+                && playAnnouncement(item.audioPath, token)) {
+            return;
+        }
+        announcingByTts = true;
+        // 完成回调可能来自 TTS 的工作线程，切回主线程
+        YibanPlatform.speakText(this, item.text,
+                () -> handler.post(() -> finishAnnouncement(token)));
+        // 兜底：TTS 引擎异常时 onDone 不会回调，按字数估算强制恢复
+        long estimate = Math.min(15_000L, Math.max(2_000L, item.text.length() * 220L));
+        handler.postDelayed(() -> finishAnnouncement(token), estimate);
+    }
+
+    /** 这一条念完（完成/出错/兜底计时到）：有下一条就接着念，没有就恢复铃声。 */
+    private void finishAnnouncement(int token) {
+        if (!announcing || token != announceToken) {
+            return;
+        }
+        announcing = false;
+        announcingByTts = false;
+        announceToken++;
+        releaseAnnouncementPlayer();
+        // 恢复铃声也交给 speakTask：按字数估的时间可能偏短，系统 TTS 还没念完时
+        // 它会接着等，不会让铃声盖住后半句。
+        scheduleSpeak(queue.isEmpty() ? 0L : SPEECH_POLL_MS);
+    }
+
+    /** 说话确认期间不出声。可以从任意线程调用；没在响铃时什么都不做。 */
+    static void hold(boolean on) {
+        final AlarmService service = sRunning;
+        if (service != null) {
+            service.handler.post(() -> service.setHolding(on));
+        }
+    }
+
+    private void setHolding(boolean on) {
+        handler.removeCallbacks(holdTimeout);
+        if (!started || holding == on) {
+            return;
+        }
+        holding = on;
+        if (!on) {
+            scheduleSpeak(SPEECH_POLL_MS);
+            return;
+        }
+        handler.postDelayed(holdTimeout, HOLD_MAX_MS);
+        if (announcing) {
+            // 念到一半的放回队首，等会儿从头念
+            queue.addFirst(current);
+            announcing = false;
+            announceToken++;
+            releaseAnnouncementPlayer();
+            if (announcingByTts) {
+                announcingByTts = false;
+                YibanPlatform.stopSpeaking();
+            }
+        }
+        duckRing();
+    }
+
+    /**
+     * 界面要用系统 TTS 说话了（"再听一遍"、助手、呼救）：停掉正在放的录音，
+     * 铃声先停着，等那句说完再恢复。可以从任意线程调用；没在响铃时什么都不做。
+     */
+    static void yieldToSpeech() {
+        final AlarmService service = sRunning;
+        if (service == null) {
+            return;
+        }
+        service.handler.post(() -> {
+            if (!service.started) {
+                return;
+            }
+            service.announcing = false;
+            service.announcingByTts = false;
+            service.announceToken++;
+            service.releaseAnnouncementPlayer();
+            service.duckRing();
+            service.scheduleSpeak(TTS_DELAY_MS);
+        });
+    }
+
+    /** 某条提醒已经处理了：不再念它；没有别的在响就整个停下。可以从任意线程调用。 */
+    static void dismiss(long id) {
+        final AlarmService service = sRunning;
+        if (service == null) {
+            return;
+        }
+        service.handler.post(() -> {
+            if (!service.started || !service.ringingIds.remove(id)) {
+                return;
+            }
+            service.queue.removeIf(item -> item.id == id);
+            if (service.ringingIds.isEmpty()) {
+                service.stopEverything(true);
+            } else if (service.announcing && service.announcingId == id) {
+                if (service.announcingByTts) {
+                    YibanPlatform.stopSpeaking();
+                }
+                service.finishAnnouncement(service.announceToken);
+            }
+        });
+    }
+
     /** 播报音频（离线 WAV），与铃声 player 分开：铃声循环，播报只放一遍。 */
     private MediaPlayer announcementPlayer;
 
@@ -100,7 +261,9 @@ public class AlarmService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        lastStartId = startId;
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            YibanPlatform.stopSpeaking();
             stopEverything();
             return START_NOT_STICKY;
         }
@@ -121,27 +284,45 @@ public class AlarmService extends Service {
             text = "";
         }
 
-        startInForeground(AlarmReceiver.notificationId(id), title, text, silent);
+        if (started) {
+            // 前台通知是前一条的，这一条另发一条。用无声通道：铃声由服务统一放
+            YibanPlatform.showNotification(this, AlarmReceiver.notificationId(id),
+                    title, text, true, true);
+        } else {
+            startInForeground(AlarmReceiver.notificationId(id), title, text, silent);
+        }
         acquireWakeLock();
         wakeScreen();
         bypassDnd();
 
+        ringingIds.add(id);
         if (silent) {
             // 夜间安静：只亮屏、只留通知，一声不响。
             // 这是界面开关的真实语义，此前只有 App 内播报遵守，闹钟服务照响，属于 bug。
-            pendingText = null;
-            pendingAudioPath = null;
-            handler.postDelayed(stopTask, SILENT_DURATION_MS);
-        } else {
-            startRinging();
-            pendingAudioPath = speak ? (audioPath == null ? "" : audioPath) : null;
-            pendingText = !speak ? null : (text.isEmpty() ? title : title + "。" + text);
-            if (pendingText != null || pendingAudioPath != null) {
-                handler.postDelayed(speakTask, TTS_DELAY_MS);
+            // 前一条还在响就别动它的停止计时。
+            if (player == null && !announcing && queue.isEmpty()) {
+                handler.removeCallbacks(stopTask);
+                handler.postDelayed(stopTask, SILENT_DURATION_MS);
             }
+        } else {
+            if (player == null) {
+                startRinging(); // 前一条还在响就接着用，别叠两路铃声
+                if (holding) {
+                    duckRing();
+                }
+            }
+            if (speak) {
+                // 先占住：提醒页马上会弹出来，看到"刚念过"就不再用系统 TTS 念一遍
+                YibanPlatform.noteSpoken();
+                queue.add(new Announcement(id, text.isEmpty() ? title : title + "。" + text,
+                        audioPath == null ? "" : audioPath));
+                scheduleSpeak(TTS_DELAY_MS);
+            }
+            handler.removeCallbacks(stopTask);
             handler.postDelayed(stopTask, RING_DURATION_MS);
         }
         started = true;
+        sRunning = this;
         return START_NOT_STICKY;
     }
 
@@ -151,9 +332,6 @@ public class AlarmService extends Service {
      * 老写法，再不行就放弃，让通知栏那条兜底。
      */
     private void startInForeground(int notificationId, String title, String text, boolean quiet) {
-        if (started) {
-            return;
-        }
         Notification notification = YibanPlatform.buildAlarmNotification(
                 this, notificationId, title, text, true, quiet);
         try {
@@ -284,7 +462,6 @@ public class AlarmService extends Service {
      * 还是难听清（真机反馈 bug #2）。暂停最干净——播报完再接着响。
      */
     private void duckRing() {
-        handler.removeCallbacks(ringDuckRestore);
         if (player != null && player.isPlaying()) {
             try {
                 player.pause();
@@ -293,9 +470,8 @@ public class AlarmService extends Service {
         }
     }
 
-    /** 播报结束（完成/出错/兜底计时到）后恢复铃声，可重入。 */
+    /** 没有要念的了，恢复铃声，可重入。 */
     private void restoreRing() {
-        handler.removeCallbacks(ringDuckRestore);
         if (player != null && !player.isPlaying()) {
             try {
                 player.start(); // 从暂停处继续循环响铃
@@ -346,55 +522,64 @@ public class AlarmService extends Service {
      * 播放离线预渲染的播报 WAV（一次，不循环）。
      * 用 USAGE_ALARM 与铃声同流：铃声已把闹铃音量拉满，播报跟着走同一音量，
      * 静音模式下也能听见。播完记录时间戳，全屏界面顶起来后 QML 的 speak()
-     * 靠它去重，避免同一句话念两遍。
+     * 靠它去重，避免同一句话念两遍。放不出来返回 false。
      */
-    private void playAnnouncement(String path) {
+    private boolean playAnnouncement(String path, int token) {
+        MediaPlayer voice = null;
         try {
-            MediaPlayer player = new MediaPlayer();
-            player.setAudioAttributes(new AudioAttributes.Builder()
+            voice = new MediaPlayer();
+            voice.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build());
-            player.setDataSource(path);
-            player.setOnCompletionListener(mp -> {
-                mp.release();
-                if (announcementPlayer == mp) {
-                    announcementPlayer = null;
-                }
-                restoreRing(); // 播完了，铃声回到满音量
-            });
-            player.setOnErrorListener((mp, what, extra) -> {
-                mp.release();
-                if (announcementPlayer == mp) {
-                    announcementPlayer = null;
-                }
-                restoreRing();
+            voice.setDataSource(path);
+            voice.setOnCompletionListener(mp -> finishAnnouncement(token));
+            voice.setOnErrorListener((mp, what, extra) -> {
+                finishAnnouncement(token);
                 return true;
             });
-            player.prepare();
-            player.start();
-            announcementPlayer = player;
+            voice.prepare();
+            voice.start();
+            announcementPlayer = voice;
             YibanPlatform.noteSpoken();
-            // 兜底：onCompletion 因任何原因没回调时，按音频实际时长强制恢复铃声
-            handler.postDelayed(ringDuckRestore, player.getDuration() + 1_500L);
+            // 兜底：onCompletion 因任何原因没回调时，按音频实际时长强制收尾
+            handler.postDelayed(() -> finishAnnouncement(token), voice.getDuration() + 1_500L);
+            return true;
         } catch (Exception e) {
             Log.w(TAG, "播放离线播报失败，退回系统 TTS: " + e);
-            restoreRing();
-            if (pendingText != null) {
-                duckRing();
-                YibanPlatform.speakText(AlarmService.this, pendingText,
-                        AlarmService.this::restoreRing);
+            announcementPlayer = null;
+            if (voice != null) {
+                voice.release();
             }
+            return false;
         }
     }
 
     private void stopEverything() {
+        stopEverything(false);
+    }
+
+    /**
+     * removeNotification=true：提醒已处理，通知一起撤掉。通道自带的闹铃音由系统播放，
+     * 只停 player 停不了它，撤掉通知才会停。
+     */
+    private void stopEverything(boolean removeNotification) {
         handler.removeCallbacks(stopTask);
         handler.removeCallbacks(speakTask);
-        handler.removeCallbacks(ringDuckRestore);
+        handler.removeCallbacks(holdTimeout);
+        holding = false;
+        queue.clear();
+        announcing = false;
+        announceToken++;
+        speechWaitedMs = 0L;
+        ringingIds.clear();
         releasePlayer();
         releaseAnnouncementPlayer();
-        YibanPlatform.stopSpeaking();
+        // 只停自己念的：点"完成"时界面可能正在说"记下了"，不能一起掐掉
+        if (announcingByTts) {
+            announcingByTts = false;
+            YibanPlatform.stopSpeaking();
+        }
         restoreDnd();
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
@@ -406,10 +591,13 @@ public class AlarmService extends Service {
         screenLock = null;
         started = false;
         try {
-            stopForeground(false); // 通知留着，老人还能看到刚才提醒了什么
+            // 没处理的（响够时间自己停）通知留着，老人还能看到刚才提醒了什么
+            stopForeground(removeNotification);
         } catch (Exception ignored) {
         }
-        stopSelf();
+        // 带上 startId：如果下一条提醒正好在启动，系统就不会把服务停掉。
+        // 无条件停会丢掉那一条，还会因为"没有及时转前台"让整个 App 崩溃。
+        stopSelf(lastStartId);
     }
 
     private void releaseAnnouncementPlayer() {
@@ -448,6 +636,10 @@ public class AlarmService extends Service {
 
     @Override
     public void onDestroy() {
+        if (sRunning == this) {
+            sRunning = null;
+        }
+        announceToken++;
         handler.removeCallbacksAndMessages(null);
         releasePlayer();
         releaseAnnouncementPlayer();

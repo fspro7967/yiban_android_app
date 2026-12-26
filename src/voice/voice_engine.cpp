@@ -41,7 +41,20 @@ void VoiceEngine::stopListening()
 {
 }
 
-void VoiceEngine::listenUtterance()
+void VoiceEngine::listenUtterance(int)
+{
+}
+
+void VoiceEngine::stopUtterance()
+{
+}
+
+bool VoiceEngine::canRecognize() const
+{
+    return false;
+}
+
+void VoiceEngine::prepareRecognizer()
 {
 }
 

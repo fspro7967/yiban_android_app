@@ -198,6 +198,8 @@ qt_add_executable(tst_assistant_vm
     ${CMAKE_SOURCE_DIR}/src/vm/assistant_vm.h
     ${CMAKE_SOURCE_DIR}/src/vm/local_intent.cpp
     ${CMAKE_SOURCE_DIR}/src/vm/local_intent.h
+    ${CMAKE_SOURCE_DIR}/src/vm/plan_tools.cpp
+    ${CMAKE_SOURCE_DIR}/src/vm/plan_tools.h
     ${CMAKE_SOURCE_DIR}/src/vm/app_core.cpp
     ${CMAKE_SOURCE_DIR}/src/vm/app_core.h
     ${CMAKE_SOURCE_DIR}/src/vm/profile_vm.cpp
@@ -225,6 +227,8 @@ set_tests_properties(assistant_vm PROPERTIES ENVIRONMENT
 # 锁的是"哪句话该进 SOS"：KWS 的显示词要精确匹配，整句里出现才算。
 qt_add_executable(tst_kws
     tst_kws.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/utterance_gate.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/utterance_gate.h
     ${CMAKE_SOURCE_DIR}/src/voice/kws_logic.cpp
     ${CMAKE_SOURCE_DIR}/src/voice/kws_logic.h
 )
@@ -233,6 +237,21 @@ target_link_libraries(tst_kws PRIVATE Qt6::Core Qt6::Test)
 
 add_test(NAME kws_logic COMMAND tst_kws)
 set_tests_properties(kws_logic PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# 离线播报的文字处理：变调、多音字、量词前的数字。
+# 顺带拿仓库里的 lexicon.txt 核对替换字的读音，换模型时能发现对不上。
+qt_add_executable(tst_tts_text
+    tst_tts_text.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/tts_text.cpp
+    ${CMAKE_SOURCE_DIR}/src/voice/tts_text.h
+)
+target_include_directories(tst_tts_text PRIVATE ${CMAKE_SOURCE_DIR}/src/voice)
+target_link_libraries(tst_tts_text PRIVATE Qt6::Core Qt6::Test)
+target_compile_definitions(tst_tts_text PRIVATE
+    TTS_LEXICON_PATH="${CMAKE_SOURCE_DIR}/android/assets/models/tts-vits-icefall-zh-aishell3/lexicon.txt")
+
+add_test(NAME tts_text COMMAND tst_tts_text)
+set_tests_properties(tts_text PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 qt_add_executable(tst_board_ble tst_board_ble.cpp ../src/comm/ble_link.h
     ../src/comm/device_link.cpp ../src/vm/app_core.cpp ../src/vm/board_vm.cpp)

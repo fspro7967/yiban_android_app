@@ -57,6 +57,9 @@ public:
     // 成功排队后按顺序合成，每句完成后发一次 sentenceFinished()。
     bool synthesizeSentence(const QString &text);
 
+    // 当前的发音人、随机程度和语速。拼进录音文件名，改了其中一项旧录音就不再用。
+    static QString voiceTag();
+
     // 丢弃当前合成与全部排队文本，并清空待播 PCM。
     // 用户主动停止不是错误，因此**不发 failed()**。
     void stop();

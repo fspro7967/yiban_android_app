@@ -16,7 +16,7 @@ enum class Intent {
 };
 
 // 归一化：去首尾空白、去掉所有标点与空格，只保留汉字/字母/数字。
-// SpeechRecognizer 返回的中文常带"。，！？"和空格，先归一化再匹配。
+// 语音识别返回的中文常带"。，！？"和空格，先归一化再匹配。
 QString normalize(const QString &text);
 
 // 意图分类。不确定返回 Unknown。

@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include "kws_logic.h"
+#include "utterance_gate.h"
 
 #include <QFile>
 #include <QSet>
@@ -18,6 +19,9 @@ private slots:
     void parseKeywordsDisplayWords();
     void parseKeywordsIgnoresCommentsAndBlanks();
     void assetsKeywordsAndTokensConsistent();
+    void gateEndsAfterPause();
+    void gateNobodySpeaks();
+    void gateCapsEndlessSpeech();
 };
 
 void TestKws::sosWordsHit()
@@ -140,6 +144,56 @@ void TestKws::assetsKeywordsAndTokensConsistent()
                      qPrintable(QStringLiteral("token 不在 tokens.txt: ") + p));
         }
     }
+}
+
+// 连续喂 ms 毫秒，返回第一个非 None 事件；fed 累计喂了多久
+static UtteranceGate::Event feedFor(UtteranceGate &gate, bool speech, int ms, int *fed = nullptr)
+{
+    for (int t = 0; t < ms; t += 100) {
+        const auto event = gate.feed(speech, 100);
+        if (fed)
+            *fed += 100;
+        if (event != UtteranceGate::Event::None)
+            return event;
+    }
+    return UtteranceGate::Event::None;
+}
+
+void TestKws::gateEndsAfterPause()
+{
+    using Event = UtteranceGate::Event;
+    UtteranceGate gate;
+    QCOMPARE(gate.feed(true, 100), Event::None);              // 没 begin 不工作
+    gate.begin(8000);
+    QCOMPARE(feedFor(gate, false, 7000), Event::None);        // 想了 7 秒才开口
+    QCOMPARE(gate.feed(true, 100), Event::Started);
+    QCOMPARE(feedFor(gate, true, 1000), Event::None);
+    QCOMPARE(feedFor(gate, false, 700), Event::None);         // "明天早上……"中间停顿不算说完
+    QCOMPARE(feedFor(gate, true, 1000), Event::None);
+    int silence = 0;
+    QCOMPARE(feedFor(gate, false, 5000, &silence), Event::Done);
+    QCOMPARE(silence, UtteranceGate::kTrailingSilenceMs);
+    QCOMPARE(feedFor(gate, true, 20000), Event::None);        // 收尾后只报一次
+}
+
+void TestKws::gateNobodySpeaks()
+{
+    UtteranceGate gate;
+    gate.begin(3000);
+    int waited = 0;
+    QCOMPARE(feedFor(gate, false, 10000, &waited), UtteranceGate::Event::NoSpeech);
+    QCOMPARE(waited, 3000);
+}
+
+void TestKws::gateCapsEndlessSpeech()
+{
+    // 电视一直响：必须收尾，而且要在 AssistantVM 等回答的 10 秒之前
+    UtteranceGate gate;
+    gate.begin(8000);
+    QCOMPARE(gate.feed(true, 100), UtteranceGate::Event::Started);
+    int spoke = 0;
+    QCOMPARE(feedFor(gate, true, 60000, &spoke), UtteranceGate::Event::Done);
+    QVERIFY(spoke < 10000);
 }
 
 QTEST_MAIN(TestKws)

@@ -2,11 +2,14 @@
 
 #include "assetextractor.h"
 #include "speechsynthesizer.h"
+#include "voice/tts_text.h"
 
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QDir>
-#include <QFile>
+#include <QFileInfo>
 #include <QFutureWatcher>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QtConcurrent>
 
@@ -48,9 +51,28 @@ AlarmTtsRenderer::AlarmTtsRenderer(QObject *parent)
 {
 }
 
-QString AlarmTtsRenderer::wavPath(qint64 alarmId)
+QString AlarmTtsRenderer::wavPath(qint64 alarmId, const QString &announcement)
 {
-    return renderDir() + QStringLiteral("/alarm_%1.wav").arg(alarmId);
+    const QString key = TtsText::forOfflineVoice(announcement) + QLatin1Char('\n')
+        + SpeechSynthesizer::voiceTag();
+    const QByteArray hash =
+        QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex().left(12);
+    return renderDir() + QStringLiteral("/alarm_%1_%2.wav")
+        .arg(QString::number(alarmId), QString::fromLatin1(hash));
+}
+
+// 删掉这条提醒的旧录音（文案或音色改过），只留现在该用的那个
+void AlarmTtsRenderer::removeOutdated(qint64 alarmId) const
+{
+    const QString wanted = QFileInfo(m_wanted.value(alarmId)).fileName();
+    QDir dir(renderDir());
+    const QStringList files = dir.entryList(
+        { QStringLiteral("alarm_%1.wav").arg(alarmId), QStringLiteral("alarm_%1_*.wav").arg(alarmId) },
+        QDir::Files);
+    for (const QString &file : files) {
+        if (file != wanted)
+            dir.remove(file);
+    }
 }
 
 void AlarmTtsRenderer::start()
@@ -70,7 +92,7 @@ void AlarmTtsRenderer::start()
     connect(m_tts, &SpeechSynthesizer::sentenceFinished, this, [this] {
         if (!m_busy)
             return;
-        const QString path = wavPath(m_currentId);
+        const QString path = m_current.path;
         // 写盘失败也算"没渲染出来"：path 传空，到点走系统 TTS 兜底，不中断排程。
         finishCurrent(writeWav(path, m_pcm, m_tts->sampleRate()) ? path : QString());
     });
@@ -85,7 +107,7 @@ void AlarmTtsRenderer::start()
             const auto pending = m_queue;
             m_queue.clear();
             for (const auto &item : pending)
-                emit rendered(item.first, QString());
+                emit rendered(item.id, QString());
         }
     });
 
@@ -127,30 +149,26 @@ void AlarmTtsRenderer::render(qint64 alarmId, const QString &announcement)
         emit rendered(alarmId, QString());
         return;
     }
-    // 已就绪且空闲就直接渲染，不绕队列
-    if (isReady() && !m_busy) {
-        m_busy = true;
-        m_currentId = alarmId;
-        m_pcm.clear();
-        if (!m_tts->synthesizeSentence(announcement)) {
-            // 理论上到不了（ready 且非空白文本）；保险起见照常放行
-            finishCurrent(QString());
-        }
+    // 模型逐字念，变调和多音字要先换成同音字
+    const Item item{ alarmId, TtsText::forOfflineVoice(announcement),
+                     wavPath(alarmId, announcement) };
+    m_wanted.insert(alarmId, item.path);
+
+    // 同一条重排过的先摘掉，以最新文案为准
+    m_queue.removeIf([alarmId](const Item &queued) { return queued.id == alarmId; });
+
+    // 每次状态变化都会重排全部提醒，已经合成好的不用再来一遍
+    if (QFileInfo::exists(item.path)) {
+        removeOutdated(alarmId);
+        emit rendered(alarmId, item.path);
         return;
     }
+    if (m_busy && m_current.path == item.path)
+        return; // 正在合成的就是它
 
-    // 未就绪/正在渲染：排队。同一条重排过的先摘掉，以最新文案为准。
-    for (int i = m_queue.size() - 1; i >= 0; --i) {
-        if (m_queue.at(i).first == alarmId) {
-            m_queue.removeAt(i);
-            break;
-        }
-    }
-    if (m_queue.size() >= kMaxQueue) {
-        const auto dropped = m_queue.takeFirst();
-        emit rendered(dropped.first, QString());
-    }
-    m_queue.append({alarmId, announcement});
+    if (m_queue.size() >= kMaxQueue)
+        emit rendered(m_queue.takeFirst().id, QString());
+    m_queue.append(item);
     pumpNext();
 }
 
@@ -158,11 +176,10 @@ void AlarmTtsRenderer::pumpNext()
 {
     if (m_busy || !isReady() || m_queue.isEmpty())
         return;
-    const auto item = m_queue.takeFirst();
+    m_current = m_queue.takeFirst();
     m_busy = true;
-    m_currentId = item.first;
     m_pcm.clear();
-    if (!m_tts->synthesizeSentence(item.second))
+    if (!m_tts->synthesizeSentence(m_current.spoken))
         finishCurrent(QString());
 }
 
@@ -170,7 +187,9 @@ void AlarmTtsRenderer::finishCurrent(const QString &path)
 {
     m_busy = false;
     m_pcm.clear();
-    emit rendered(m_currentId, path);
+    if (!path.isEmpty())
+        removeOutdated(m_current.id);
+    emit rendered(m_current.id, path);
     pumpNext();
 }
 
@@ -181,8 +200,8 @@ bool AlarmTtsRenderer::writeWav(const QString &path, const QByteArray &pcm,
         return false;
 
     QDir().mkpath(renderDir());
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    QSaveFile file(path);   // 先写临时文件，提交时才改名：到点不会放到写了一半的录音
+    if (!file.open(QIODevice::WriteOnly))
         return false;
 
     // 标准 44 字节 RIFF/WAVE 头：单声道、16-bit PCM。
@@ -220,10 +239,9 @@ bool AlarmTtsRenderer::writeWav(const QString &path, const QByteArray &pcm,
         && put32(dataLen)
         && file.write(pcm.constData(), pcm.size()) == pcm.size();
 
-    file.close();
     if (!ok) {
-        file.remove();
+        file.cancelWriting();
         return false;
     }
-    return true;
+    return file.commit();
 }

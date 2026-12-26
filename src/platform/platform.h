@@ -51,7 +51,9 @@ bool isIgnoringBatteryOptimizations();
 // 引导用户把本应用加入电池优化白名单，否则部分机型会杀后台导致闹钟不响。
 void requestIgnoreBatteryOptimizations();
 
-void notify(int id, const QString &title, const QString &text, bool fullScreen = false);
+// quiet=true：走无声通道，只留通知。
+void notify(int id, const QString &title, const QString &text, bool fullScreen = false,
+            bool quiet = false);
 void cancelNotification(int id);
 
 // 锁屏全屏提醒（Android 14 起不再自动授予）。
@@ -64,6 +66,7 @@ void openFullScreenIntentSettings();
 void speak(const QString &text);
 void stopSpeaking();
 bool canSpeak();
+bool isSpeaking(); // 系统 TTS 是否还在念（桌面恒为 false）
 // 最近 withinMs 毫秒内是否刚播报过：闹钟服务念过之后界面不再重复念同一句。
 bool wasSpokenRecently(int withinMs);
 // 播报语速（B2-7）：Android 立即更新已初始化的 TextToSpeech；桌面更新 QTextToSpeech。
@@ -74,25 +77,6 @@ void setSpeechPitch(double pitch);
 QStringList chineseVoices();
 // setLanguage(Locale.CHINA) 失败过：没有中文离线引擎，界面应提示。
 bool chineseVoiceMissing();
-
-// B2-9：语音确认（ASR）。平台层只负责"能不能听 + 开始/停止听 + 结果回传"，
-// 意图判定在 VoiceIntent（纯逻辑），业务动作在 DeviceVM。这样 Java→C++ 的
-// 回调只传原始识别文本，平台层不碰业务状态。
-// 结果由 setVoiceResultListener 注册的回调送回，回调已经在主线程执行。
-using VoiceResultListener = std::function<void(const QString &text)>;
-void setVoiceResultListener(VoiceResultListener listener);
-// 麦克风权限 + 系统有可用的中文识别服务。
-bool canListen();
-// 启动/停止一次"按住说话"识别。3 秒无结果会由 Java 侧回调空串（降级为按钮）。
-void startVoiceListening();
-void stopVoiceListening();
-
-// AG2：唤醒后"听一句"用。走同一条系统识别，但结果回调到独立的 assistant 监听器，
-// 不覆盖 B2-9 提醒确认的那个（接口冻结清单 §4.5）。timeoutMs 缺省 8000。
-void setAssistantVoiceResultListener(VoiceResultListener listener);
-// 系统识别起不来时回调原因（只给"听一句"；提醒确认仍收到空串，按"没听清"降级为按钮）。
-void setAssistantVoiceUnavailableListener(VoiceResultListener listener);
-void startVoiceListeningForAssistant(int timeoutMs = 8000);
 
 // AG2：通知栏「关闭」按钮（ListenService）→ VoiceVM 关掉「叫一声就应」开关（审计第二轮 P2-8）。
 void setListenStopListener(std::function<void()> listener);
@@ -128,6 +112,14 @@ bool scheduleAlarm(qint64 occurrenceId, qint64 triggerAtMs,
                    bool silent = false, bool speak = true,
                    const QString &audioPath = QString());
 void cancelAlarm(qint64 occurrenceId);
+// App 先于系统闹钟发现到点：取消闹钟，立刻由 AlarmService 响铃并播报。
+// 系统闹钟已经响过这一条时什么都不做，两边不会各响一次。
+void ringAlarmNow(qint64 occurrenceId, const QString &title, const QString &text,
+                  bool silent, bool speak, const QString &audioPath);
+// 这条提醒处理完了（完成/推迟/删除）：停掉它的铃声和播报，别的提醒照常。
+void dismissAlarm(qint64 occurrenceId);
+// 说话确认期间让别的提醒先别出声，结束后接着念。
+void holdAlarm(bool on);
 // 清空全部闹钟（含 SharedPreferences 里的记录）。重新排程前先清一次，保证幂等。
 void cancelAllAlarms();
 

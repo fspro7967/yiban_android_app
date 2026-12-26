@@ -43,11 +43,76 @@ class OverlayTest : public QObject {
         QCOMPARE(probe.presses, 1);
         QCOMPARE(core->activeOccurrenceId(), id);
     }
+    void checkLongDialog(QSize size, int level) {
+        auto *theme = window->property("theme").value<QObject *>();
+        auto *voice = VoiceVM::instance();
+        QVERIFY(theme);
+        const auto restore = qScopeGuard([&, was = voice->enabled(), oldSize = window->size(),
+                                          oldLevel = theme->property("scaleLevel")] {
+            voice->setEnabled(was);
+            window->resize(oldSize);
+            theme->setProperty("scaleLevel", oldLevel);
+        });
+        voice->setEnabled(false);
+        window->resize(size);
+        theme->setProperty("scaleLevel", level);
+        QQuickItem *dialog = nullptr;
+        QTRY_VERIFY((dialog = visual(window->contentItem(), "listenDialog")));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+        QTRY_VERIFY(dialog->isVisible());
+        QTest::qWait(600); // 等页面切换动画结束，坐标才稳定
+        auto *area = visual(dialog, "messageArea");
+        auto *accept = button(dialog, "开启");
+        auto *cancel = button(dialog, "取消");
+        QVERIFY(area && accept && cancel);
+        const auto shoot = [&](const char *part) {
+            if (const auto shot = qEnvironmentVariable("YIBAN_TEST_SHOT"); !shot.isEmpty())
+                window->grabWindow().save(shot.arg(QString("dialog-%1-%2").arg(level).arg(part)));
+        };
+        shoot("top");
+        const QRectF screen(QPointF(0, 0), QSizeF(window->size()));
+        const auto messageRect = area->mapRectToScene(area->boundingRect());
+        for (auto *item : { accept, cancel }) {
+            const auto rect = item->mapRectToScene(item->boundingRect());
+            QVERIFY2(screen.contains(rect) && !rect.intersects(messageRect),
+                     qPrintable(QString("按钮 %1..%2，说明 %3..%4，屏幕高 %5")
+                                    .arg(rect.top()).arg(rect.bottom())
+                                    .arg(messageRect.top()).arg(messageRect.bottom()).arg(screen.height())));
+        }
+        const qreal hidden = area->property("contentHeight").toReal() - area->height();
+        if (level == 2) {
+            QVERIFY(hidden > 1);
+            QVERIFY(area->height() > 60);        // 至少看得见两行
+        }
+        for (int i = 0; i < 40 && hidden > 1 && !area->property("atYEnd").toBool(); ++i) {
+            const QPoint from = messageRect.center().toPoint();
+            QTest::mousePress(window, Qt::LeftButton, {}, from);
+            for (int step = 1; step <= 6; ++step)
+                QTest::mouseMove(window, from - QPoint(0, step * 10), 10);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, from - QPoint(0, 60));
+            QTest::qWait(80);
+        }
+        if (hidden > 1)
+            QTRY_VERIFY(area->property("atYEnd").toBool());
+        shoot("end");
+        click(accept);
+        QTRY_VERIFY(!dialog->isVisible());
+        QVERIFY(voice->enabled());
+    }
     static QQuickItem *button(QQuickItem *screen, const QString &label) {
         for (auto *item : screen->findChildren<QQuickItem *>())
             if (item->metaObject()->indexOfSignal("clicked()") >= 0
                 && item->property("text").toString() == label)
                 return item;
+        return nullptr;
+    }
+    // Repeater 的行不在 QObject 父子树里，findChild 找不到，按可视树找。
+    static QQuickItem *visual(QQuickItem *root, const QString &name) {
+        if (root->objectName() == name)
+            return root;
+        for (auto *child : root->childItems())
+            if (auto *hit = visual(child, name))
+                return hit;
         return nullptr;
     }
     void click(QQuickItem *item) {
@@ -64,7 +129,7 @@ private slots:
         core->tickForTests();
         core->setAutoReminders(true);
         QVariantMap rule{{"kind", "daily"}, {"times", QStringList{"08:00"}}};
-        QVERIFY(core->createPlan({{"title", "A"}, {"rule", rule}}) > 0);
+        QVERIFY(core->createPlan({{"title", "晨起喝水"}, {"rule", rule}}) > 0);
 
         engine.loadFromModule("SmartGlasses", "Main");
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -122,6 +187,41 @@ private slots:
         QVERIFY(snooze);
         click(snooze);
         QTRY_COMPARE(core->activeOccurrenceId(), 0);
+        QVERIFY(!reminder->isVisible());
+    }
+    // 提醒页"已完成"一行：有看得见的"管理"按钮；点"撤销"不弹全屏提醒。
+    void doneRowManageAndUndo() {
+        QVERIFY(core->confirm(id));
+        QVERIFY(QMetaObject::invokeMethod(window, "navigate", Q_ARG(QVariant, QString("reminders"))));
+        QQuickItem *manage = nullptr;
+        QTRY_VERIFY((manage = visual(window->contentItem(), "doneManage")) && manage->isVisible());
+        auto *sheet = window->findChild<QQuickItem *>("manageSheet");
+        auto *undo = visual(window->contentItem(), "doneUndo");
+        QVERIFY(sheet && undo);
+        QTest::qWait(500); // 等页面切换动画结束，坐标才稳定
+        // 三档字号下两个按钮都不重叠、不出屏
+        auto *theme = window->property("theme").value<QObject *>();
+        QVERIFY(theme);
+        const QVariant level = theme->property("scaleLevel");
+        for (int i = 2; i >= 0; --i) {
+            theme->setProperty("scaleLevel", i);
+            QTest::qWait(100);
+            const auto m = manage->mapRectToScene(manage->boundingRect());
+            const auto u = undo->mapRectToScene(undo->boundingRect());
+            QVERIFY(m.left() > 0 && m.right() <= u.left() && u.right() <= window->width());
+            if (const auto shot = qEnvironmentVariable("YIBAN_TEST_SHOT"); !shot.isEmpty())
+                window->grabWindow().save(shot.arg(i));
+        }
+        theme->setProperty("scaleLevel", level);
+        QTest::qWait(100);
+        click(manage);
+        QTRY_VERIFY(sheet->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(sheet, "close"));
+        QTRY_VERIFY(!sheet->isVisible());
+        click(undo);
+        QTRY_VERIFY(!visual(window->contentItem(), "doneUndo"));
+        QTest::qWait(300);
+        QCOMPARE(core->activeOccurrenceId(), 0);
         QVERIFY(!reminder->isVisible());
     }
     void sosInterruptsConfirmation_data() {
@@ -185,6 +285,54 @@ private slots:
         QTest::newRow("contact, crisis asked") << QString("13800000000") << true;
         QTest::newRow("no contact") << QString() << false;
         QTest::newRow("no contact, crisis asked") << QString() << true;
+    }
+    // 开麦克风的说明很长：小屏大字号下说明可以滑到底，两个按钮一直在屏幕里、点得到。
+    void longDialogScrolls() {
+        if (core->activeOccurrenceId() > 0)      // 单独跑这一条时，提醒页还盖在上面
+            QVERIFY(core->confirm(core->activeOccurrenceId()));
+        QTRY_VERIFY(!reminder->isVisible());
+        QTest::qWait(450);                       // 等过 navigate() 的连点保护
+        QVERIFY(QMetaObject::invokeMethod(window, "navigate", Q_ARG(QVariant, QString("settings"))));
+        checkLongDialog(QSize(360, 640), 2);
+        if (!QTest::currentTestFailed())
+            checkLongDialog(QSize(412, 915), 1);
+    }
+    // 连续对话的接线：哪些话念完接着听、什么时候算聊完。桌面没有识别引擎，
+    // 看答满轮数那句会不会带上"想接着聊"来判断是不是还在聊。
+    void chatWiring() {
+        auto *assistant = engine.singletonInstance<AssistantVM *>("SmartGlasses", "AssistantVM");
+        auto *voice = VoiceVM::instance();
+        const bool wasEnabled = voice->enabled();
+        const auto restore = qScopeGuard([&] { voice->setEnabled(wasEnabled); });
+        voice->setEnabled(true);
+        QSignalSpy spoken(voice, &VoiceVM::speechRequested);
+        const auto last = [&](int column) { return spoken.last().at(column).toString(); };
+        const auto chat = [&](int turns) {
+            voice->handleWakeWord("小伴小伴");
+            for (int i = 0; i < turns; ++i)
+                emit assistant->replyReady("问", "答");
+        };
+        const QString hint = "想接着聊";
+
+        chat(VoiceVM::kMaxChatTurns);
+        QCOMPARE(last(1), QString("assistant-chat"));
+        QVERIFY(last(0).contains(hint));
+
+        chat(VoiceVM::kMaxChatTurns - 1);
+        assistant->ask("不聊了");                 // chatEnded 要接到 VoiceVM
+        QVERIFY(!last(0).contains(hint));
+
+        chat(VoiceVM::kMaxChatTurns - 1);
+        emit core->reminderDue({});               // 到点了，不管提醒页念不念都算聊完
+        emit assistant->replyReady("问", "答");
+        QVERIFY(!last(0).contains(hint));
+
+        emit assistant->planConfirmed("记下了");
+        QCOMPARE(last(1), QString("manual-chat"));
+        emit assistant->planCancelled("那就不记了");
+        QCOMPARE(last(1), QString("manual-chat"));
+        emit assistant->planProposed("对吗？");
+        QCOMPARE(last(1), QString("manual-ask"));
     }
     void voiceSos() {
         QFETCH(QString, phone);

@@ -6,14 +6,17 @@
 #include <QFuture>
 
 #include <atomic>
+#include <memory>
 #include <vector>
+
+class LocalAsr;
 
 struct SherpaOnnxKeywordSpotter;
 struct SherpaOnnxOnlineStream;
 
 // 唤醒词引擎（AG2 · S4）：sherpa-onnx 的 KeywordSpotter，本地跑、不联网。
 //
-// 只做一件事：把 PCM 喂进去，命中关键词就发信号。不判业务、不开麦克风——
+// 两种模式共用一个麦克风：平时听唤醒词；"听一句"时把 PCM 交给 LocalAsr 识别整句。不判业务。
 // 麦克风由 android/src/com/yiban/elder/AudioCapture.java 采集，经 JNI 调 feedPcm()。
 //
 // 只在 Android 编译（和 SpeechSynthesizer 一样：桌面构建不编 sherpa）。
@@ -37,7 +40,10 @@ public:
     bool available() const override;
     bool startListening() override;
     void stopListening() override;
-    void listenUtterance() override;
+    void listenUtterance(int noSpeechMs) override;
+    void stopUtterance() override;
+    bool canRecognize() const override { return true; }
+    void prepareRecognizer() override;
 
     // 采集线程自己退出时（JNI 回调）在主线程调：清标志并尝试重连（审计 PR #18 B-3）
     void handleCaptureStopped();
@@ -48,13 +54,28 @@ public:
     void feedPcm(const qint16 *samples, int count);
 
 private:
+    enum class Mode { Idle, Wake, Utterance };
+
+    void beginUtterance(int noSpeechMs);
+    void feedUtterance(const qint16 *samples, int count);
+    void finishUtterance(quint64 session, std::vector<float> samples);
+    void reportUnavailable(const QString &reason);
+    void convert(const qint16 *samples, int count);
+
     bool m_ready = false;
     bool m_initializing = false;
     QFuture<bool> m_initFuture;   // 析构时等后台加载结束，避免 worker 用到已析构的 this
 
     const SherpaOnnxKeywordSpotter *m_spotter = nullptr;
     const SherpaOnnxOnlineStream *m_stream = nullptr;
-    std::atomic_bool m_listening {false};
+    std::atomic<Mode> m_mode {Mode::Idle};      // 麦克风现在归谁
+
+    // m_asr、m_feeding、m_session 都由 g_mutex 保护（采集线程也读）。
+    std::shared_ptr<LocalAsr> m_asr;            // 识别线程各持一份，引擎析构时不用等它
+    bool m_asrLoading = false;
+    int m_pendingNoSpeechMs = 0;                // >0：模型加载完就开始听
+    bool m_feeding = false;                     // 这一句还在收音
+    quint64 m_session = 0;                      // 每次"听一句"递增，作废迟到的结果
     // "现在应该听吗"：startListening 置 true，stopListening 开头置 false。
     // 采集异常后的 2 秒重试先看它，关开关 / 暂停期间不会偷偷把麦克风再打开（审计第三轮 S-1）。
     std::atomic_bool m_shouldListen {false};

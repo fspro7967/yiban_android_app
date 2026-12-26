@@ -5,7 +5,7 @@ import QtQuick
 import QtQuick.Layouts
 
 // 今日提醒清单：按“待完成 → 已错过 → 已完成”分组，要做的永远在最上面。
-// 待完成是大卡（完成 / 推迟两个大按钮）；已完成压成一行，只留“撤销”；
+// 待完成是大卡（完成 / 推迟两个大按钮）；已完成只留名称、时间和“管理”“撤销”两个小按钮；
 // 确认/推迟都只走显式按钮，点卡片本身不执行动作。
 Item {
     id: page
@@ -30,10 +30,14 @@ Item {
         ReminderVM.snooze(occurrenceId)
     }
 
-    // 撤销 = 回到"已提醒未确认"；撤销条里再点一次就重新确认。
+    // 撤销 = 改回没做，不当场弹全屏：没到点的等到点再提醒，有效期内的算推迟一次（10 分钟后再提醒），过了有效期的回到“已错过”。
+    // 撤销条里再点一次就重新确认；不能补做的错过项确认不了，就不给这个入口。
     function reopenItem(occurrenceId) {
         ReminderVM.undo(occurrenceId)
-        Undo.show("已恢复为待确认", function () {
+        var item = ReminderVM.today.find(function (o) { return o.occurrenceId === occurrenceId })
+        if (!item || item.canConfirm !== true)
+            return
+        Undo.show(item.state === "missed" ? "已恢复为已错过" : "已恢复为待完成", function () {
             ReminderVM.confirm(occurrenceId)
         })
     }
@@ -545,7 +549,7 @@ Item {
                     }
                 }
 
-                // ------------------------------------------------ 已完成：一行一条
+                // ------------------------------------------------ 已完成：小卡一条
                 SectionTitle {
                     visible: page.doneList.length > 0
                     label: "已完成"
@@ -575,7 +579,7 @@ Item {
                                 required property int index
 
                                 width: doneColumn.width
-                                height: Math.max(page.theme.touch, doneTitle.implicitHeight + page.theme.px(44))
+                                height: undoButton.y + undoButton.height + page.theme.px(10)
 
                                 Rectangle {
                                     visible: doneRow.index > 0
@@ -584,22 +588,19 @@ Item {
                                     color: page.theme.cardLine
                                 }
 
-                                // 点左边整块打开管理面板（删除、改时间等），右边是撤销。
+                                // 点整行空白处和点“管理”一样，打开管理面板（删除、改时间等）。
                                 MouseArea {
-                                    anchors.left: parent.left
-                                    anchors.right: undoButton.left
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
+                                    anchors.fill: parent
                                     onClicked: manageSheet.openFor(doneRow.modelData)
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: "管理：" + doneRow.modelData.title
                                 }
 
+                                // 名字和时间一行，按钮放到下一行：名字不会被挤成“晨起喝/水”。
                                 RowLayout {
+                                    id: doneHead
                                     anchors.left: parent.left
-                                    anchors.right: undoButton.left
-                                    anchors.rightMargin: page.theme.px(6)
-                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: page.theme.px(10)
+                                    y: page.theme.px(10)
                                     spacing: page.theme.px(10)
 
                                     Icon {
@@ -609,36 +610,39 @@ Item {
                                         color: page.theme.primary
                                     }
 
-                                    // 名字在上、时间在下：一行留给名字，不再被挤成“晨起喝/水”。
-                                    Column {
+                                    AppText {
                                         Layout.fillWidth: true
-                                        spacing: 0
-
-                                        AppText {
-                                            id: doneTitle
-                                            width: parent.width
-                                            theme: page.theme
-                                            role: "body"
-                                            text: doneRow.modelData.title
-                                            wrapMode: Text.WordWrap
-                                        }
-
-                                        AppText {
-                                            width: parent.width
-                                            theme: page.theme
-                                            role: "label"
-                                            font.pixelSize: page.theme.px(18)
-                                            color: page.theme.inkSoft
-                                            text: Fmt.hhmm(doneRow.modelData.dueTs)
-                                            wrapMode: Text.NoWrap
-                                        }
+                                        theme: page.theme
+                                        role: "body"
+                                        text: doneRow.modelData.title
+                                        wrapMode: Text.WordWrap
                                     }
+
+                                    AppText {
+                                        theme: page.theme
+                                        role: "label"
+                                        font.pixelSize: page.theme.px(18)
+                                        color: page.theme.inkSoft
+                                        text: Fmt.hhmm(doneRow.modelData.dueTs)
+                                        wrapMode: Text.NoWrap
+                                    }
+                                }
+
+                                ManagePill {
+                                    objectName: "doneManage"
+                                    anchors.right: undoButton.left
+                                    anchors.rightMargin: page.theme.px(6)
+                                    anchors.verticalCenter: undoButton.verticalCenter
+                                    onClicked: manageSheet.openFor(doneRow.modelData)
+                                    Accessible.name: "管理：" + doneRow.modelData.title
                                 }
 
                                 Rectangle {
                                     id: undoButton
+                                    objectName: "doneUndo"
                                     anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.top: doneHead.bottom
+                                    anchors.topMargin: page.theme.px(4)
                                     height: page.theme.px(48)
                                     width: undoRow.implicitWidth + page.theme.px(20)
                                     radius: page.theme.radiusSmall

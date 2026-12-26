@@ -33,13 +33,16 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#include <limits>
+
 namespace {
 
 // 通知 id 与 Android 侧保持同一套算法（AlarmReceiver::notificationId）：
 // 同一个 occurrence 无论从闹钟来还是从进程内来，都覆盖同一条通知。
 int notificationIdFor(qint64 occurrenceId)
 {
-    return static_cast<int>(occurrenceId % 1000000LL);
+    // 与 AlarmReceiver.notificationId 保持一致
+    return static_cast<int>(occurrenceId % std::numeric_limits<int>::max());
 }
 
 QString occText(const QVariantMap &occ)
@@ -52,6 +55,16 @@ QString occText(const QVariantMap &occ)
         text = QStringLiteral("到点该做了");
     return text;
 }
+
+#ifdef Q_OS_ANDROID
+// 到点播报念的整句：标题 + 剂量
+QString alarmAnnouncement(const QVariantMap &occ)
+{
+    const QString title = occ.value(QStringLiteral("title")).toString();
+    const QString body = occText(occ);
+    return body.isEmpty() ? title : title + QStringLiteral("。") + body;
+}
+#endif
 
 } // namespace
 
@@ -106,6 +119,11 @@ DeviceVM::DeviceVM(QObject *parent)
     m_speakTimer = new QTimer(this);
     m_speakTimer->setSingleShot(true);
     connect(m_speakTimer, &QTimer::timeout, this, [this] {
+        // 估算到点了但系统还在念：再等等。念完会开麦听回答，早了会听到自己的声音。
+        if (m_speakClock.elapsed() < 20000 && Platform::isSpeaking()) {
+            m_speakTimer->start(150);
+            return;
+        }
         m_speaking = false;
         emit audioChanged();
     });
@@ -160,8 +178,8 @@ DeviceVM::DeviceVM(QObject *parent)
     connect(m_tickTimer, &QTimer::timeout, this, &DeviceVM::tick);
     m_tickTimer->start();
 
-    // B2-9：平台把识别到的原始文本送回（已在主线程），这里做意图判定和业务动作。
-    Platform::setVoiceResultListener([this](const QString &text) { onVoiceResult(text); });
+    // B2-9：VoiceVM 把"说话确认"听到的原始文本送回，这里做意图判定和业务动作。
+    connect(VoiceVM::instance(), &VoiceVM::confirmHeard, this, &DeviceVM::onVoiceResult);
 
     // AG2 第二阶段：所有出声先走 VoiceVM.say() 清洗，再经 speechRequested 回到 doSpeak() 真正出声。
     // 这样提醒播报、关怀话术、助手回复共用同一套"≤2句≤40字、不念符号"的口径。
@@ -202,12 +220,22 @@ DeviceVM::DeviceVM(QObject *parent)
     // QElapsedTimer 不接受 parent，用 shared_ptr 让两个 lambda 共享同一实例。
     auto askedAt = QSharedPointer<QElapsedTimer>::create();
     connect(VoiceVM::instance(), &VoiceVM::utteranceRecognized, this,
-            [askedAt](const QString &text) {
+            [this, askedAt](const QString &text) {
                 askedAt->restart();
                 // 陪伴记录：老人说的这一句留痕（role=elder）。
                 AppCore::instance()->appendCompanionDialog(QStringLiteral("elder"), text);
+                m_askingByVoice = true;
                 AssistantVM::instance()->ask(text);
+                m_askingByVoice = false;
             });
+    // 上一句大模型还没回完：打字的看弹出提示就行，说话的要念出来，不然像没听见。
+    connect(AssistantVM::instance(), &AssistantVM::commandRejected, this,
+            [this](const QString &code, const QString &message) {
+                if (m_askingByVoice && code == QLatin1String("ai_busy"))
+                    VoiceVM::instance()->say(message, QStringLiteral("assistant-chat"));
+            });
+    connect(VoiceVM::instance(), &VoiceVM::utteranceListening,
+            AssistantVM::instance(), &AssistantVM::restartAnswerTimer);
     connect(AssistantVM::instance(), &AssistantVM::replyReady, this,
             [askedAt](const QString &, const QString &reply) {
                 const qint64 ms = askedAt->isValid() ? askedAt->elapsed() : -1;
@@ -217,9 +245,14 @@ DeviceVM::DeviceVM(QObject *parent)
                 // 陪伴记录：助手这一句留痕（role=agent），与上面的 elder 成对。
                 // 只记成功回复；failed（未配置/网络错）是错误提示，不是对话。
                 AppCore::instance()->appendCompanionDialog(QStringLiteral("agent"), reply);
-                VoiceVM::instance()->say(reply, QStringLiteral("assistant"));
+                // -chat：喊醒后聊的，念完接着听下一句；打字问的不会开麦。
+                VoiceVM::instance()->say(reply, QStringLiteral("assistant-chat"));
             });
+    // 老人道别了：先结束连续对话，随后的 replyReady 念完就不再听。
+    connect(AssistantVM::instance(), &AssistantVM::chatEnded,
+            VoiceVM::instance(), &VoiceVM::endChat);
     // 失败（未配置 / 网络错）也念出来，否则会一直停在 thinking 等 5 秒兜底。
+    // 念完不接着听：下一句多半还是失败，免得反复报错。
     connect(AssistantVM::instance(), &AssistantVM::failed, this,
             [](const QString &message) {
                 VoiceVM::instance()->say(message, QStringLiteral("assistant"));
@@ -883,7 +916,9 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
         // 闹钟服务已经念过这句了（全屏界面被顶起来时 QML 会再调一次 speak），
         // 20 秒内不重复，否则同一句话连念两遍像卡带。用户主动点的、呼救播报和
         // 助手回复不受限制（审计 A-3：连续喊两次"小伴小伴"，第二次不能被拦）。
-        if (!manual && !emergency && !assistant && Platform::wasSpokenRecently(20000))
+        // 2 级的"再次提醒您"闹钟服务不念，也不能拦：聊天时刚说过话，一拦就漏了。
+        if (!manual && !emergency && !assistant && tag != QLatin1String("reminder-escalate")
+                && Platform::wasSpokenRecently(20000))
             return;
         if (!Platform::canSpeak()) {
             emit commandRejected(QStringLiteral("audio_unavailable"),
@@ -893,10 +928,12 @@ void DeviceVM::doSpeak(const QString &text, const QString &tag)
         Platform::speak(text);
         m_speaking = true;
         emit audioChanged();
-        // 系统 TTS 没有回调，按字数估一个时长把 speaking 复位（200ms/字，1.5–20s）。
+        // 按字数估时长（200ms/字，最长 20s）：到六成时开始问系统念完没有，
+        // 念完就复位 speaking，既不会还在念就开麦，也不会念完了还让老人干等。
         // 语速慢的时候每个字占的时间更长：0.75 倍速 → 约 267ms/字（审计 PR #18 B-7）。
         const double msPerChar = 200.0 / qBound(0.5, m_speechRate, 2.0);
-        m_speakTimer->start(qBound(1500, int(text.length() * msPerChar), 20000));
+        m_speakClock.start();
+        m_speakTimer->start(qBound(900, int(text.length() * msPerChar * 0.6), 20000));
         return;
     }
 
@@ -929,7 +966,8 @@ void DeviceVM::stopSpeaking()
 
 bool DeviceVM::voiceAvailable() const
 {
-    return Platform::canListen();
+    return VoiceVM::instance()->canRecognize()
+        && Platform::hasPermission(Platform::Permission::Microphone);
 }
 
 void DeviceVM::startVoiceConfirm(qint64 occurrenceId)
@@ -943,28 +981,22 @@ void DeviceVM::startVoiceConfirm(qint64 occurrenceId)
         emit toast(QStringLiteral("需要先允许使用麦克风，才能说话确认"));
         return;
     }
-    if (!Platform::canListen()) {
-        // 桌面构建 / 设备没有识别服务：提示一次，提醒页按钮照常可点。
+    if (!voiceAvailable()) {
+        // 桌面构建没有识别：提示一次，提醒页按钮照常可点。
         emit toast(QStringLiteral("这台设备暂时不能用语音确认，请点下面的按钮"));
         return;
     }
 
-    // AG2：先暂停 KWS 采集，再停播报，再启动系统识别——否则两边抢麦克风，
-    // 谁被静音取决于 ROM（审计 PR #18 A-4）。
-    VoiceVM::instance()->pauseListening();
-    // 录音时把正在念的播报停掉，否则识别到的是 TTS 自己的声音。
+    // 先停播报再开麦，否则录到的是自己的声音。唤醒词由 VoiceVM 暂停和恢复。
+    // 铃声也要停，不然会盖住老人说的话。
     stopSpeaking();
+    // 同时到点的别的提醒先等着，听完再念。
+    Platform::dismissAlarm(occurrenceId);
+    if (!VoiceVM::instance()->startConfirmListening())
+        return;
+    Platform::holdAlarm(true);
     m_voiceListening = true;
     emit voiceListeningChanged();
-    Platform::startVoiceListening();
-    // Platform::startVoiceListening() 在 context 无效时会直接返回、没有任何回调，
-    // 这里加个兜底，避免 VoiceVM 一直停在 paused。
-    // 按会话号区分：上一轮的兜底定时器不能把下一轮刚开始的识别停掉（审计第二轮 P2-3）。
-    const quint64 session = ++m_voiceSession;
-    QTimer::singleShot(4000, this, [this, session] {
-        if (m_voiceSession == session && m_voiceListening)
-            stopVoiceConfirm();
-    });
 }
 
 void DeviceVM::stopVoiceConfirm()
@@ -972,10 +1004,10 @@ void DeviceVM::stopVoiceConfirm()
     m_voiceOccurrenceId = 0;
     if (!m_voiceListening)
         return;
-    Platform::stopVoiceListening();
     m_voiceListening = false;
     emit voiceListeningChanged();
-    VoiceVM::instance()->resumeListening();
+    Platform::holdAlarm(false);
+    VoiceVM::instance()->stopConfirmListening();
 }
 
 void DeviceVM::clearPendingVoiceSos()
@@ -993,10 +1025,9 @@ void DeviceVM::onVoiceResult(const QString &text)
     if (!m_voiceListening)
         return;
 
-    // 无论哪个分支返回，麦克风都要还给 KWS（审计 A-4：恢复放在最开头）。
-    VoiceVM::instance()->resumeListening();
     m_voiceListening = false;
     emit voiceListeningChanged();
+    Platform::holdAlarm(false);
 
     const VoiceIntent::Intent intent = VoiceIntent::classify(text);
 
@@ -1126,6 +1157,9 @@ void DeviceVM::rescheduleAlarms()
     if (!Platform::isAndroid())
         return;
 
+    dismissHandledAlarms();
+    m_alarmDue.clear();
+
     // 全清再重排：确认/推迟/删除都会走到这里，增量维护容易漏，重排最稳。
     Platform::cancelAllAlarms();
 
@@ -1151,6 +1185,8 @@ void DeviceVM::rescheduleAlarms()
             if (snoozeUntil > 0)
                 due = snoozeUntil;
         }
+        // 先记下来：离到点不足 1 秒时这里不排闹钟，要靠 onReminderDue 来响
+        m_alarmDue.insert(occ.value(QStringLiteral("occurrenceId")).toLongLong(), due);
         if (due <= now + 1000)
             continue; // 已经过点的不补闹钟，交给状态机标 missed
 
@@ -1167,11 +1203,9 @@ void DeviceVM::rescheduleAlarms()
         QString audioPath;
 #ifdef Q_OS_ANDROID
         if (m_voiceEnabled && !quietAtDue && m_alarmTts) {
-            const QString title = occ.value(QStringLiteral("title")).toString();
-            const QString body = occText(occ);
-            m_alarmTts->render(occurrenceId,
-                               body.isEmpty() ? title : title + QStringLiteral("。") + body);
-            audioPath = AlarmTtsRenderer::wavPath(occurrenceId);
+            const QString text = alarmAnnouncement(occ);
+            m_alarmTts->render(occurrenceId, text);
+            audioPath = AlarmTtsRenderer::wavPath(occurrenceId, text);
         }
 #endif
 
@@ -1193,18 +1227,77 @@ void DeviceVM::rescheduleAlarms()
     }
 }
 
+// 完成、推迟、删除、暂停之后，把还在响的铃声和播报停掉
+void DeviceVM::dismissHandledAlarms()
+{
+    QSet<qint64> waiting;
+    QSet<qint64> handled;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QVariantList today = AppCore::instance()->occurrencesToday();
+    for (const QVariant &entry : today) {
+        const QVariantMap occ = entry.toMap();
+        const qint64 id = occ.value(QStringLiteral("occurrenceId")).toLongLong();
+        const QString state = occ.value(QStringLiteral("state")).toString();
+        if ((state == QStringLiteral("notified") || state == QStringLiteral("escalated"))
+            && !occ.value(QStringLiteral("paused")).toBool()) {
+            waiting.insert(id);
+        } else if (state == QStringLiteral("confirmed")
+                   || (state == QStringLiteral("snoozed")
+                       && occ.value(QStringLiteral("snoozeUntilTs")).toLongLong() > now)) {
+            // 系统闹钟会比 onReminderDue 先响（最多差一秒），这时就点了完成的不在
+            // m_ringing 里，也要停。没在响的，AlarmService 会忽略。
+            handled.insert(id);
+        }
+    }
+    const QSet<qint64> gone = m_ringing - waiting;
+    handled += gone;
+    for (qint64 id : std::as_const(handled))
+        Platform::dismissAlarm(id);
+    // 通知通道自带闹铃音，由系统播放，AlarmService 管不到，撤掉通知才会停
+    for (qint64 id : gone)
+        Platform::cancelNotification(notificationIdFor(id));
+    m_ringing -= gone;
+}
+
 void DeviceVM::onReminderDue(const QVariantMap &occurrence)
 {
     const qint64 occurrenceId = occurrence.value(QStringLiteral("occurrenceId")).toLongLong();
-    // 闹钟已经响过的话这里只是把通知覆盖成最新文案，不会响两次
-    Platform::cancelAlarm(occurrenceId);
-
+    // 不能指望提醒页念出来时顺带结束聊天：关了语音播报、或前一条还开着时它不念，
+    // 铃声和药名就会被录进去。危机问句除外，"要不要叫家人"的回答不能被打断。
+    if (!AssistantVM::instance()->crisisPending())
+        VoiceVM::instance()->interruptChat();
     if (!Platform::isAndroid())
         return;
 
-    Platform::notify(notificationIdFor(occurrenceId),
-                     occurrence.value(QStringLiteral("title")).toString(), occText(occurrence),
-                     false);
+    // 响铃和播报都交给 AlarmService，不能只取消闹钟：提醒页一次只念当前那一条，
+    // 推迟到点的、同一分钟的第二条就没声音了。系统闹钟已经响过的不会再响一遍。
+    m_ringing.insert(occurrenceId);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 due = m_alarmDue.value(
+        occurrenceId, occurrence.value(QStringLiteral("dueTs")).toLongLong());
+    if (qAbs(now - due) < 90 * 1000) {
+        const int hour = QDateTime::fromMSecsSinceEpoch(due).time().hour();
+        const bool quiet = m_nightQuiet && (hour >= 22 || hour < 7);
+        QString audioPath;
+#ifdef Q_OS_ANDROID
+        if (m_voiceEnabled && !quiet)
+            audioPath = AlarmTtsRenderer::wavPath(occurrenceId, alarmAnnouncement(occurrence));
+#endif
+        Platform::ringAlarmNow(occurrenceId,
+                               occurrence.value(QStringLiteral("title")).toString(),
+                               occText(occurrence), quiet, m_voiceEnabled, audioPath);
+    } else {
+        // 早就过点了（刚打开 App 补弹的）：闹钟当时已经响过，只弹提醒页
+        // 并补一条通知。上面那种情况通知由 AlarmService 发，这里再发会多响一声，
+        // 夜间安静时也会出声。
+        Platform::cancelAlarm(occurrenceId);
+        Platform::notify(notificationIdFor(occurrenceId),
+                         occurrence.value(QStringLiteral("title")).toString(),
+                         occText(occurrence), false, nightQuietNow());
+    }
+
+    if (voiceAvailable()) // 提前加载，老人点"说话确认"时不用等
+        VoiceVM::instance()->prepareRecognizer();
 }
 
 // ---------------------------------------------------------------- 权限 / 演示

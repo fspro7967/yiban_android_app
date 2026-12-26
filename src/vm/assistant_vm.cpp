@@ -4,15 +4,21 @@
 #include "facade_errors.h"
 #include "msgsender.h"
 #include "plan_intent.h"
+#include "plan_tools.h"
 #include "care_phrase_pack.h"
 
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QLocale>
 #include <QRegularExpression>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QQmlEngine>
 #include <QTimer>
 #include <QUrl>
+
+#include <utility>
 
 namespace {
 
@@ -106,9 +112,25 @@ int crisisVerdict(const QString &answer)
 // W1-5 建计划确认（评审 R-2）：只认整句精确匹配。
 // 返回 1=肯定（执行）、-1=否定（撤销）、0=无关话（再问一遍，不猜）。
 // "不行/不好/不确定/改成九点行吗/今天天气好不好"都不能当成同意。
-int confirmVerdict(const QString &text)
+int confirmVerdict(const QString &text, const QVariantMap &asked)
 {
     const QString s = cleanVerdict(text);
+    // 问的就是"要删掉……对吗""改到……对吗"时，"删了""改吧"是同意。只认整句。
+    static const QRegularExpression yesDelete(QStringLiteral(
+        "^(?:对|好的?|是的?|嗯|行|可以)?(?:把它)?(?:删|删了|删掉|删掉了|删除|不提醒了|不用提醒了|不用再提醒了)$"
+        "|^(?:对|好的?|是的?|嗯|行)(?:不要了|取消|取消了)$"));
+    static const QRegularExpression yesUpdate(QStringLiteral("^(?:对|好的?|是的?|嗯|行|可以)?(?:改|改了|改掉|改过来|就这么改)$"));
+    // "对，改到九点"：钟点和问的一样才是同意，不一样是要改成别的
+    static const QRegularExpression yesTo(QStringLiteral("^(?:对|好的?|是的?|嗯|行)就?[改调换][到成](.+)$"));
+    const bool deleting = asked.value(QStringLiteral("asksDelete")).toBool();
+    const bool updating = !deleting
+        && asked.value(QStringLiteral("action")).toString() == QStringLiteral("update_plan");
+    if ((deleting && s.contains(yesDelete)) || (updating && s.contains(yesUpdate)))
+        return 1;
+    const QRegularExpressionMatch to = yesTo.match(s);
+    if (updating && to.hasMatch()
+            && PlanTools::sameClock(to.captured(1), asked.value(QStringLiteral("newMinutes"), -1).toInt()))
+        return 1;
     // 否定优先：整句等于这些词，或含明确的否定/改动词。
     static const QStringList noExact {
         QStringLiteral("不对"), QStringLiteral("不用"), QStringLiteral("不要"),
@@ -124,7 +146,8 @@ int confirmVerdict(const QString &text)
         return -1;
     // "不/别/没/错/改"出现在任何位置都按否定处理（"改成九点行吗""不确定"）。
     // 注意"没错"是肯定，先单独放行。
-    if (s == QStringLiteral("没错") || s == QStringLiteral("不错"))
+    static const QRegularExpression right(QStringLiteral("^(?:对|是的?|嗯|好的?)*(?:没错|不错|没问题)$"));
+    if (s.contains(right))
         return 1;
     for (const QChar &ch : QStringLiteral("不别没错改")) {
         if (s.contains(ch))
@@ -159,7 +182,8 @@ QString crisisNextStep()
 QString failureText(const QString &question, bool configured)
 {
     static const QRegularExpression planWords(QStringLiteral("改到|改成|取消.*提醒|提醒.*取消"));
-    if (PlanIntent::looksLikeCreate(question) || question.contains(planWords))
+    if (PlanIntent::looksLikeCreate(question) || question.contains(planWords)
+            || PlanIntent::parse(question).manage)
         return QStringLiteral("提醒这件事我现在办不了，没有改动。等网好了您再说一遍。");
     if (!configured)
         return QStringLiteral("我还不会聊天，得请家里人先帮忙弄好。提醒和记喝水照常能用。");
@@ -178,6 +202,56 @@ bool isConfirmed(const QVariantMap &occ)
 {
     return occ.value(QStringLiteral("state")).toString() == QStringLiteral("confirmed");
 }
+
+bool asksAboutReminder(const QString &question)
+{
+    static const QRegularExpression words(QStringLiteral("提醒|闹钟|[叫喊]我|记得|别忘|改到|改成|调到"));
+    return question.contains(words);
+}
+
+// 模型只能用工具提出动作。它用嘴说"提醒设好了"时什么都没发生，不能照念：
+// 老人会以为到点有人叫。一小句一小句地看，"还没设""要不要设""设好了吗"不算。
+bool claimsDone(const QString &question, const QString &reply)
+{
+    static const QRegularExpression stop(QStringLiteral("[，,。！!；;\\n]"));
+    static const QRegularExpression notClaim(QStringLiteral(
+        "不能|不会|没|要不要|要是|如果|是不是|想|请|可以|能不能|需要|[吗呢？?]"));
+    static const QRegularExpression about(QStringLiteral("提醒|闹钟"));
+    // "设好了""改到九点了""取消了""删掉啦"
+    static const QRegularExpression done(QStringLiteral(
+        "(?:设|定|建|添加|加|改|调|换|挪|删|取消|关)(?:置|除)?(?:好|掉|成|上|完成?|到.{1,10})?[了啦]"
+        "|(?:设置?|修改|删除|取消)(?:完成|成功|完毕)"));
+    // "已为您设置……提醒""提醒已删除"
+    static const QRegularExpression already(QStringLiteral(
+        "已经?.{0,16}(?:设|定好|建|添加|改|调|删|取消)"));
+    // 问的就是提醒时，光说"设好了"、答应"到八点准时叫您"也算
+    static const QRegularExpression bare(QStringLiteral("(?:设|定|改|调|删|取消)(?:置|除)?(?:好|掉)[了啦]"));
+    static const QRegularExpression promise(QStringLiteral(
+        "(?:[点半分]|准时|到时候).{0,4}(?:提醒|[叫喊])您|会.{0,4}提醒您"));
+    const bool asked = asksAboutReminder(question);
+    for (const QString &part : reply.split(stop, Qt::SkipEmptyParts)) {
+        if (part.contains(notClaim))
+            continue;
+        if (part.contains(about) && (part.contains(done) || part.contains(already)))
+            return true;
+        if (asked && (part.contains(bare) || part.contains(promise)))
+            return true;
+    }
+    return false;
+}
+
+bool isPlanAction(const QString &action)
+{
+    return action == QStringLiteral("create_plan") || action == QStringLiteral("update_plan")
+        || action == QStringLiteral("delete_plan");
+}
+
+// 回答听不懂时最多重问几次。危机问句和"无人回答"一样只重问一次，别耽误呼救。
+constexpr int kMaxReasks = 2;
+constexpr int kMaxCrisisReasks = 1;
+
+// 记住最近几轮闲聊，一轮是老人一句加助手一句。
+constexpr int kMemoryTurns = 10;
 
 // 离到点超过这么久就不提前记：晚上的药不能在中午记成吃过了。
 constexpr qint64 kEarlyDoneMs = 60 * 60 * 1000;
@@ -228,6 +302,7 @@ AssistantVM::AssistantVM(QObject *parent)
     , m_confirmTimer(new QTimer(this))
     , m_crisisTimer(new QTimer(this))
     , m_draftTimer(new QTimer(this))
+    , m_choiceTimer(new QTimer(this))
 {
     // W1-5：10 秒没回应自动取消提案。单次触发，每次 proposePlan 重新 start。
     m_confirmTimer->setSingleShot(true);
@@ -236,6 +311,8 @@ AssistantVM::AssistantVM(QObject *parent)
 
     connect(AppCore::instance(), &AppCore::demoModeChanged, this, [this] {
         m_doneChoices.clear();
+        m_planChoices.clear();
+        m_toolsStale = true;
         if (m_confirmPending)
             cancelPlan();
         setDraft({});
@@ -245,6 +322,14 @@ AssistantVM::AssistantVM(QObject *parent)
     m_draftTimer->setSingleShot(true);
     m_draftTimer->setInterval(30000);
     connect(m_draftTimer, &QTimer::timeout, this, &AssistantVM::cancelDraft);
+
+    // 过后说的"降压药吃过了"不能再当成在回答"是哪一条"。老人已经走开了，不出声。
+    m_choiceTimer->setSingleShot(true);
+    m_choiceTimer->setInterval(30000);
+    connect(m_choiceTimer, &QTimer::timeout, this, [this] {
+        m_planChoices.clear();
+        emit dialogInterrupted();
+    });
 
     // R-3：危机问句无人回答时，超时先重问一次，再超时自动进可取消的呼救倒计时。
     m_crisisTimer->setSingleShot(true);
@@ -256,11 +341,29 @@ AssistantVM::AssistantVM(QObject *parent)
     connect(m_sender, &MsgSender::responseReceived, this, [this](const QString &reply) {
         const QString question = m_question;
         m_question.clear();
+        // "提醒我吃药"→"几点呢"→"晚上九点"：单看最后一句不知道在说提醒，要连前两句一起看
+        QString context = question;
+        for (qsizetype i = m_memory.size() - 1, n = 0; i >= 0 && n < 2; --i) {
+            const QVariantMap item = m_memory.at(i).toMap();
+            if (item.value(QStringLiteral("role")).toString() == QStringLiteral("elder")) {
+                context += item.value(QStringLiteral("text")).toString();
+                ++n;
+            }
+        }
+        if (claimsDone(context, reply)) { // 不记进记忆，免得它以为真办了
+            setBusy(false);
+            AppCore::instance()->logOperation(
+                QStringLiteral("语音"), QStringLiteral("大模型说办好了，但没有真的办，已改口"));
+            emit replyReady(question, QStringLiteral("这件事还没办成，没有改动。请把时间和事情一起再说一遍。"));
+            return;
+        }
         remember(QStringLiteral("elder"), question);
         remember(QStringLiteral("agent"), reply);
         setBusy(false);
         emit replyReady(question, reply);
     });
+    m_sender->setTools(PlanTools::definitions());
+    connect(m_sender, &MsgSender::toolsCalled, this, &AssistantVM::handleTools);
     connect(m_sender, &MsgSender::errorOccurred, this, [this](const QString &error) {
         const QString question = m_question;
         m_question.clear();
@@ -279,22 +382,29 @@ AssistantVM::AssistantVM(QObject *parent)
 void AssistantVM::refreshSystemPrompt()
 {
     AppCore *core = AppCore::instance();
-    QString profile = QStringLiteral("姓名：%1；家人联系人：%2 %3；饮水目标：每天 %4 杯。")
+    // 不带家人电话：这段会发给第三方大模型，它只陪聊、不打电话，用不上。
+    QString profile = QStringLiteral("姓名：%1；家人联系人：%2；饮水目标：每天 %3 杯。")
                           .arg(core->elderName().isEmpty() ? QStringLiteral("（未填写）") : core->elderName(),
-                               core->caregiverName(), core->caregiverPhone(),
+                               core->caregiverName().isEmpty() ? QStringLiteral("（未填写）") : core->caregiverName(),
                                QString::number(core->waterGoal()));
-    if (!m_memory.isEmpty()) {
-        QStringList recent;
-        for (const QVariant &entry : std::as_const(m_memory)) {
-            const QVariantMap item = entry.toMap();
-            recent << QStringLiteral("%1：%2")
-                      .arg(item.value(QStringLiteral("role")).toString() == QStringLiteral("agent")
-                               ? QStringLiteral("颐伴") : QStringLiteral("长辈"),
-                           item.value(QStringLiteral("text")).toString());
-        }
-        profile += QStringLiteral("\n最近对话（只用于理解上下文）：\n") + recent.join(QStringLiteral("\n"));
-    }
+    // 模型自己不知道现在几点，不告诉它就会瞎猜。每问一句都会重新填。
+    const QDateTime now = QDateTime::fromMSecsSinceEpoch(core->nowMs());
+    profile += QStringLiteral("\n【现在】%1。老人问时间、日期、星期几，按这个回答。")
+                   .arg(QLocale(QLocale::Chinese, QLocale::China)
+                            .toString(now, QStringLiteral("yyyy年M月d日 dddd H点m分")));
     m_sender->setProfileContext(profile);
+
+    // 聊过的话按"谁说的"分条发，模型才分得清哪句是自己说的，"再讲一个"也接得上。
+    QJsonArray history;
+    for (const QVariant &entry : std::as_const(m_memory)) {
+        const QVariantMap item = entry.toMap();
+        const bool agent = item.value(QStringLiteral("role")).toString() == QStringLiteral("agent");
+        history.append(QJsonObject {
+            { QStringLiteral("role"), agent ? QStringLiteral("assistant") : QStringLiteral("user") },
+            { QStringLiteral("content"), item.value(QStringLiteral("text")).toString() },
+        });
+    }
+    m_sender->setHistory(history);
 }
 
 void AssistantVM::remember(const QString &role, const QString &text)
@@ -305,8 +415,8 @@ void AssistantVM::remember(const QString &role, const QString &text)
         { QStringLiteral("role"), role },
         { QStringLiteral("text"), text.left(500) },
     });
-    // 只保留最近 4 轮（8 条），避免 prompt 越滚越长。
-    while (m_memory.size() > 8)
+    // 每问一句都要把它们重发一遍，不设上限会越聊越慢、越费钱。
+    while (m_memory.size() > kMemoryTurns * 2)
         m_memory.removeFirst();
     emit memoryChanged();
 }
@@ -330,7 +440,18 @@ QVariantMap AssistantVM::proposePlan(const QString &text)
     if (m_crisisPending)
         return {};
 
-    return draftPending() ? answerDraft(text) : acceptPlan(PlanIntent::parse(text));
+    if (draftPending())
+        return answerDraft(text);
+    if (!m_planChoices.isEmpty())    // 在等"是哪一条"的回答，同样交给 ask()
+        return {};
+    const PlanIntent::Result parsed = PlanIntent::parse(text);
+    return leaveToModel(parsed) ? QVariantMap() : acceptPlan(parsed); // 空 = 调用方接着走 ask()
+}
+
+// 改、删已有的提醒，本地规则听不懂是哪条、改到几点，联网时交给大模型。
+bool AssistantVM::leaveToModel(const PlanIntent::Result &result) const
+{
+    return result.manage && configured() && m_sender->toolsUsable();
 }
 
 QVariantMap AssistantVM::acceptPlan(const PlanIntent::Result &result)
@@ -339,6 +460,7 @@ QVariantMap AssistantVM::acceptPlan(const PlanIntent::Result &result)
     if (!result.ok)
         return proposal;
     m_doneChoices.clear(); // 新建提醒已接管对话，旧的选项不再有效。
+    m_planChoices.clear();
     // needsClarify（有一处没听准）只能反问，不进入确认流程、不写库。
     // 只差一项的留作草稿，下一句补上就行；其余的要整句重说。
     if (result.needsClarify) {
@@ -349,6 +471,7 @@ QVariantMap AssistantVM::acceptPlan(const PlanIntent::Result &result)
 
     setDraft({});
     m_pendingPlan = proposal;
+    m_confirmReasks = 0;
     setConfirmPending(true);
     m_confirmTimer->start(); // 10 秒没回应自动取消
 
@@ -375,6 +498,24 @@ QVariantMap AssistantVM::answerDraft(const QString &answer)
     }
 
     const PlanIntent::Result fresh = PlanIntent::parse(answer);
+    if (fresh.manage) {
+        static const QRegularExpression drop(QStringLiteral(
+            "^(?:那|就|算了)*(?:不用|不要|不必|不需要|别|甭)再?(?:提醒|叫)我?了?$"));
+        if (said.contains(drop)) {   // "不用提醒我了"，说的就是正在问的这一条
+            cancelDraft();
+            return handled;
+        }
+        // "改成早上八点提醒我"：还是在回答，去掉两头再试
+        QString core = said;
+        core.remove(QRegularExpression(QStringLiteral("^(?:那|就)*[改换][成到]?|(?:提醒|叫)我?$")));
+        const PlanIntent::Result again = PlanIntent::fillDraft(m_draft, core);
+        if (again.ok)
+            return acceptPlan(again);
+        // 说的是别的提醒：放下这条草稿，让 ask() 按新的一句处理
+        setDraft({});
+        emit dialogInterrupted();
+        return {};
+    }
     if (fresh.ok && !fresh.needsClarify) // 说了完整的新提醒，用新的
         return acceptPlan(fresh);
     const PlanIntent::Result filled = PlanIntent::fillDraft(m_draft, answer);
@@ -431,7 +572,12 @@ void AssistantVM::confirmPlan()
         return;
     }
 
-    // 写库：只有确认后到这里才真正创建计划。needsClarify 不会走到这。
+    storePlan(plan);
+}
+
+// 写库：只有确认后到这里才真正创建计划。needsClarify 不会走到这。
+void AssistantVM::storePlan(const QVariantMap &plan)
+{
     QString error;
     const QVariantMap toCreate {
         { QStringLiteral("title"), plan.value(QStringLiteral("title")) },
@@ -460,7 +606,8 @@ void AssistantVM::cancelPlan()
 {
     if (!m_confirmPending)
         return;
-    const bool isRecord = m_pendingPlan.contains(QStringLiteral("action"));
+    const QString action = m_pendingPlan.value(QStringLiteral("action")).toString();
+    const bool isRecord = !action.isEmpty() && !isPlanAction(action);
     m_pendingPlan.clear();
     setConfirmPending(false);
     m_confirmTimer->stop();
@@ -471,7 +618,7 @@ void AssistantVM::cancelPlan()
 
 void AssistantVM::handleConfirmAnswer(const QString &answer)
 {
-    const int verdict = confirmVerdict(answer);
+    const int verdict = confirmVerdict(answer, m_pendingPlan);
     if (verdict > 0) {
         confirmPlan();
     } else if (verdict < 0) {
@@ -479,6 +626,11 @@ void AssistantVM::handleConfirmAnswer(const QString &answer)
     } else {
         // 听不懂：既不确认也不取消，把问句再问一遍并重新计时（评审 R-2）。
         // 这一句绝不发给大模型（评审 B-6：等确认时下一句先给确认流程）。
+        // 问完会自动开麦听回答，电视声也会进来：重问有上限，否则会一直问下去。
+        if (++m_confirmReasks > kMaxReasks) {
+            cancelPlan();
+            return;
+        }
         m_confirmTimer->start();
         emit planProposed(m_pendingPlan.value(QStringLiteral("confirmText")).toString());
     }
@@ -603,9 +755,21 @@ void AssistantVM::ask(const QString &text)
         setCrisisPending(true);
         m_lastCrisisText = question;    // 供重问时复用（不进记忆、不发模型）
         m_crisisAskedOnce = false;      // 新一轮危机，重新开始追问计数
+        m_crisisUnclear = 0;
         m_crisisTimer->start();         // 无人回答时按评审建议超时追问
         // 只发一次：由 Main.qml 先问"要不要叫家人"，老人回答后再决定拨不拨号。
         emit crisisDetected(question, phrase.text);
+        return;
+    }
+
+    // 问到一半说"不聊了""再见"：这件事不办了，也不再听。不能当成没听懂去重问，
+    // 更不能当成提醒的名字。
+    if ((m_confirmPending || draftPending()) && LocalIntent::saysFarewell(question)) {
+        emit chatEnded();
+        if (m_confirmPending)
+            cancelPlan();
+        else
+            cancelDraft();
         return;
     }
 
@@ -616,14 +780,26 @@ void AssistantVM::ask(const QString &text)
     }
 
     // 反问之后的下一句先用来补草稿，不发给大模型。
-    if (draftPending()) {
-        answerDraft(question);
+    if (draftPending() && !answerDraft(question).isEmpty())
         return;
-    }
 
-    // W2-2 / W2-3：本地能办的不等模型，也不依赖网络。
-    if (handleLocal(question))
+    // 刚问过"您说的是哪一条"：下一句先当回答，对不上再往下走。
+    if (!m_planChoices.isEmpty() && answerPlanChoice(question))
         return;
+
+    // 说"明天八点提醒我吃药"和打字一样在本地建提案（P1-6）：又快，断网也能用。
+    // 本地规则没认出来的、要改要删的，才交给大模型（handleTools）。
+    const PlanIntent::Result parsed = PlanIntent::parse(question);
+    if (leaveToModel(parsed)) {
+        m_doneChoices.clear();       // 换了话题，之前"吃过的是哪一条"不再等回答
+    } else {
+        if (acceptPlan(parsed).value(QStringLiteral("ok")).toBool())
+            return;
+
+        // W2-2 / W2-3：本地能办的不等模型，也不依赖网络。
+        if (handleLocal(question))
+            return;
+    }
 
     if (m_busy) {
         emit commandRejected(QStringLiteral("ai_busy"), facadeErrorText(QStringLiteral("ai_busy")));
@@ -632,7 +808,8 @@ void AssistantVM::ask(const QString &text)
 
     // 先置忙再发：出错的回调可能在 sendMessage 返回之前就到，它会把忙标志清回去。
     m_question = question;
-    refreshSystemPrompt(); // 把最近几轮记忆带进本轮 prompt
+    m_toolsStale = false;
+    refreshSystemPrompt(); // 把最近几轮记忆带进本轮请求
     setBusy(true);
     ++m_sentRequestCount;
     emit sentRequestCountChanged();
@@ -656,6 +833,11 @@ bool AssistantVM::handleLocal(const QString &question)
         return false;
     case LocalIntent::Kind::TodayQuery:
         emit replyReady(question, todayText());
+        return true;
+    case LocalIntent::Kind::Goodbye:
+        m_toolsStale = true;         // 人走了，大模型迟到的动作别再追着问
+        emit chatEnded();
+        emit replyReady(question, QStringLiteral("好的，想聊了再喊我。"));
         return true;
     case LocalIntent::Kind::MarkDone:
         return handleDone(said, question);
@@ -689,6 +871,84 @@ bool AssistantVM::handleLocal(const QString &question)
         return true;
     }
     return false;
+}
+
+// ---------------------------------------------------------------- 大模型提出的动作
+//
+// 这几句不进多轮记忆：确认语里有本机查出来的药名和时间，没必要让第三方知道。
+
+void AssistantVM::handleTools(const QJsonArray &calls)
+{
+    // 剂量要和老人说过的话对得上，可能是上一两句说的（"几点？""八点，吃一片"）
+    const QString question = m_question;
+    QString said = question;
+    for (qsizetype i = m_memory.size() - 1; i >= 0 && i >= m_memory.size() - 6; --i) {
+        const QVariantMap item = m_memory.at(i).toMap();
+        if (item.value(QStringLiteral("role")).toString() == QStringLiteral("elder"))
+            said += QStringLiteral("。") + item.value(QStringLiteral("text")).toString();
+    }
+    m_question.clear();
+    setBusy(false);
+    // 等回复的几秒里进了呼救，或者已经在问别的事：这时插进来会把那边打断，不办了。
+    if (m_toolsStale || m_crisisPending || m_confirmPending || draftPending()) {
+        AppCore::instance()->logOperation(QStringLiteral("提醒"),
+                                          QStringLiteral("大模型回得晚了，正在办别的事，这次没有改动"));
+        return;
+    }
+
+    AppCore *core = AppCore::instance();
+    m_doneChoices.clear();
+    const PlanTools::Outcome found = PlanTools::check(calls, core->plans(), question, said,
+                                                      QDateTime::fromMSecsSinceEpoch(core->nowMs()));
+    if (found.proposals.size() == 1) {
+        proposeAction(found.proposals.first(),
+                      found.proposals.first().value(QStringLiteral("confirmText")).toString());
+    } else if (!found.proposals.isEmpty()) {
+        askWhichPlan(found.proposals);
+    } else if (found.ask) {
+        emit planClarify(found.message);
+    } else {
+        emit planCancelled(found.message);
+    }
+}
+
+void AssistantVM::askWhichPlan(const QList<QVariantMap> &choices)
+{
+    m_planChoices = choices;
+    m_choiceTimer->start();
+    emit planClarify(PlanTools::whichOne(choices));
+}
+
+bool AssistantVM::answerPlanChoice(const QString &answer)
+{
+    const QList<QVariantMap> choices = std::exchange(m_planChoices, {});
+    m_choiceTimer->stop();
+    // 本身就是完整的另一件事："降压药吃过了""早上七点叫我吃钙片"。
+    // 当成回答的话，记吃药会变成删提醒。
+    static const QRegularExpression fresh(QStringLiteral("(?:提醒|[叫喊])我|帮我设"));
+    const PlanIntent::Result parsed = PlanIntent::parse(answer);
+    if (parsed.manage || (parsed.ok && answer.contains(fresh))
+            || LocalIntent::parse(answer).kind != LocalIntent::Kind::None)
+        return false;
+    static const QStringList giveUp {
+        QStringLiteral("不用"), QStringLiteral("不用了"), QStringLiteral("算了"), QStringLiteral("取消"),
+        QStringLiteral("不改了"), QStringLiteral("不删了"), QStringLiteral("都不是"), QStringLiteral("没事了")
+    };
+    if (giveUp.contains(cleanVerdict(answer))) {
+        emit planCancelled(QStringLiteral("好的，那就不改了"));
+        return true;
+    }
+    const QList<QVariantMap> hits = PlanTools::narrow(choices, answer);
+    if (hits.isEmpty())
+        return false;            // 说的是别的事
+    if (hits.size() == 1) {
+        proposeAction(hits.first(), hits.first().value(QStringLiteral("confirmText")).toString());
+    } else if (hits.size() < choices.size()) {
+        askWhichPlan(hits);      // 少了几条，接着问；一条没少就别一直问下去
+    } else {
+        emit planCancelled(QStringLiteral("还是分不清是哪一条，没有改动。请到提醒页里改。"));
+    }
+    return true;
 }
 
 // 播报最多 40 字（VoiceVM 会截断），所以只说件数和最近两件。
@@ -843,6 +1103,7 @@ void AssistantVM::proposeAction(QVariantMap action, const QString &confirmText)
 {
     action[QStringLiteral("confirmText")] = confirmText;
     m_pendingPlan = action;
+    m_confirmReasks = 0;
     setConfirmPending(true);
     m_confirmTimer->start();
     emit planProposed(confirmText);
@@ -854,7 +1115,27 @@ void AssistantVM::runAction(const QVariantMap &action)
     const QString kind = action.value(QStringLiteral("action")).toString();
     const int amount = action.value(QStringLiteral("amount")).toInt();
 
-    if (kind == QStringLiteral("done")) {
+    if (kind == QStringLiteral("create_plan")) {
+        storePlan(action);
+    } else if (kind == QStringLiteral("update_plan") || kind == QStringLiteral("delete_plan")) {
+        const bool remove = kind == QStringLiteral("delete_plan");
+        const qint64 planId = action.value(QStringLiteral("planId")).toLongLong();
+        QString error;
+        if (!PlanTools::stillCurrent(action, core->plans())) {
+            emit planCancelled(QStringLiteral("刚才的提醒有变化，这次没有改动。请重新说一下。"));
+        } else if (remove ? core->deletePlan(planId, &error)
+                          : core->updatePlan(planId, { { QStringLiteral("rule"),
+                                                         action.value(QStringLiteral("rule")) } }, &error)) {
+            core->logOperation(QStringLiteral("提醒"), QStringLiteral("对话确认%1：%2%3")
+                                   .arg(remove ? QStringLiteral("删除") : QStringLiteral("修改"),
+                                        action.value(QStringLiteral("label")).toString(),
+                                        action.value(QStringLiteral("title")).toString()));
+            emit planConfirmed(action.value(QStringLiteral("doneText")).toString());
+        } else {
+            core->logOperation(QStringLiteral("提醒"), QStringLiteral("对话修改失败：%1").arg(error));
+            emit planCancelled(QStringLiteral("没有改成，请到提醒页里改。"));
+        }
+    } else if (kind == QStringLiteral("done")) {
         const auto id = action.value("occurrenceId").toLongLong();
         if (id <= 0 || confirmableTargets().value(id) != action.value("target").toMap()) {
             emit planCancelled(changedReminder);
@@ -872,6 +1153,7 @@ void AssistantVM::runAction(const QVariantMap &action)
         emit planConfirmed(QStringLiteral("记下了，今天喝了%1杯水").arg(core->waterCups()));
     } else if (kind == QStringLiteral("sleep_start")) {
         core->addRecord(kind, 0, QString());
+        emit chatEnded();
         emit planConfirmed(QStringLiteral("记下了，您好好睡"));
     } else if (kind == QStringLiteral("sleep_end")) {
         core->addRecord(kind, 0, QString());
@@ -903,7 +1185,14 @@ void AssistantVM::resolveCrisis(int verdict)
         m_crisisTimer->stop();
         emit crisisCancelled();
     } else {
-        // 听不懂：重问一次，不猜成同意也不猜成拒绝（评审 R-3）。
+        // 听不懂：重问，不猜成同意也不猜成拒绝（评审 R-3）。
+        // 一直听不懂（比如人已经答不上话，听到的是电视声）按无人回答处理：
+        // 每次重问都会重置超时，不设上限的话永远进不了呼救倒计时。
+        if (++m_crisisUnclear > kMaxCrisisReasks) {
+            m_crisisAskedOnce = true;
+            onCrisisTimeout();
+            return;
+        }
         reaskCrisis();
     }
 }
@@ -922,11 +1211,25 @@ void AssistantVM::cancelCrisis()
     resolveCrisis(-1); // 按钮直接取消，不过文字判断（R-4）
 }
 
+void AssistantVM::restartAnswerTimer()
+{
+    if (m_crisisPending)
+        m_crisisTimer->start();
+    else if (m_confirmPending)
+        m_confirmTimer->start();
+    else if (draftPending())
+        m_draftTimer->start();
+    else if (!m_planChoices.isEmpty())
+        m_choiceTimer->start();
+}
+
 // 呼救优先。停掉旧确认和草稿计时器，不用 planCancelled 播报打断倒计时。
 void AssistantVM::interruptLocalDialog()
 {
     m_confirmTimer->stop();
     m_doneChoices.clear();
+    m_planChoices.clear();
+    m_toolsStale = true;
     m_pendingPlan.clear();
     setConfirmPending(false);
     setDraft({});

@@ -81,21 +81,41 @@ public:
     Q_INVOKABLE void pauseListening();
     Q_INVOKABLE void resumeListening();
 
+    // 提醒页"说话确认"：不要求打开"叫一声就应"。听完发一次 confirmHeard（没听清是空串），
+    // 期间暂停唤醒词。stopConfirmListening 取消，不发结果。只给 DeviceVM 用，麦克风权限由它先查。
+    bool canRecognize() const;
+    void prepareRecognizer();
+    bool startConfirmListening();
+    void stopConfirmListening();
+
     // **唯一出声入口**：清洗（去符号、控长度、数字口语化）→ 交给播报器。
-    // tag 只用于日志/埋点（reminder / care / agent / sos）。
+    // tag：reminder / care / agent / sos……，结尾决定播完听不听：
+    //   "-ask"  问句，播完一定听回答；
+    //   "-chat" 聊天里的回话，唤醒后还在聊就接着听下一句，不在聊就不听（比如打字问的）；
+    //   其他    播完只听唤醒词，正在聊的也到此为止。
     Q_INVOKABLE void say(const QString &text, const QString &tag = QString());
     Q_INVOKABLE void cancelSpeech();
 
+    // 连续对话：唤醒后一直聊，不用每句都喊。没人说话、道别、来了提醒或呼救就结束。
+    // 一次唤醒最多答这么多轮。只用来兜底：电视一直响时，不能把电视里的话没完没了发给大模型。
+    // 正常聊天不该碰到它（5 轮真机上嫌少，12/24 放宽）。
+    static constexpr int kMaxChatTurns = 30;
+    void endChat();
+    // 要响铃了：正在聊或正在听的一句当场停掉，回去听唤醒词。
+    // 只 endChat() 不够，已经开着的麦克风会把铃声录成老人说的话。
+    void interruptChat();
+
     // 播报风格清洗：纯函数，单测/工具可以直接用。
     //   - 去掉 markdown 记号、括号注释、连续空白
-    //   - 句号逗号分号等符号读不出来，换成短停顿
-    //   - 超长截断到 maxChars（S5：≤2 句、≤40 字）
+    //   - 8:30、1.5 换成念法（8点30分、1点5）
+    //   - 标点只留句号、逗号、问号、叹号；句号要留着，系统 TTS 靠它收尾
+    //   - 超长截断到 maxChars（S5：≤2 句、≤40 字），优先在整句处断
     static QString cleanForSpeech(const QString &text, int maxChars = 40);
 
     // 引擎回调（不进 QML）：语音后端从这里把结果送上来
     void handleWakeWord(const QString &word);
     void handleUtterance(const QString &text);
-    // "听一句"用的系统识别起不来（没装识别服务、服务没权限、没网……）：念出来，别没反应
+    // "听一句"起不来（模型加载失败、麦克风打不开……）：念出来，别没反应
     void handleUtteranceUnavailable(const QString &reason);
     void handleSpeechStarted();
     void handleSpeechFinished();
@@ -109,6 +129,9 @@ signals:
 
     // 唤醒后识别出的一句话 → 由 QML/AG1 转给 AssistantVM.ask()
     void utteranceRecognized(const QString &text);
+    void confirmHeard(const QString &text);
+    // 应答或问句播完开始听，以及老人刚开口时各发一次。等回答的计时从这里算起。
+    void utteranceListening();
     // 听到呼救词 → 直接进 SOS，不经过 agent（ADR-0001）
     void sosWordHeard(const QString &word);
     // 请平台层真正出声（DeviceVM / Platform::speak）。已经清洗过，调用方不用再处理。
@@ -131,6 +154,7 @@ private:
     void enterNoMic();
     void retryMic();
     void restartIdleTimer();
+    void finishConfirm(const QString &text);
     void syncEngineState();
     void ensureListenService();
     void stopListenServiceIfOn();
@@ -149,8 +173,11 @@ private:
     // 临时让出麦克风的来源计数：呼救页和提醒页语音确认可能同时暂停，
     // 用计数才不会一方 resume 就把另一方的暂停也解掉（审计 PR #18 第二轮 P2-2）。
     int m_pauseCount = 0;
-    bool m_awaitingUtterance = false;   // 唤醒应答播完后要切到"听一句"
-    bool m_listeningUtterance = false;  // 系统识别正在"听一句"（超时/要停它时用）
+    bool m_awaitingUtterance = false;   // 这句播完后要切到"听一句"
+    bool m_chatting = false;            // 唤醒后正在连续对话
+    int m_chatTurns = 0;                // 这次唤醒已经答了几轮
+    bool m_listeningUtterance = false;  // 引擎正在"听一句"（超时/要停它时用）
+    bool m_confirmListening = false;    // 引擎正在给提醒页"说话确认"听
     bool m_serviceOn = false;           // ListenService（前台服务）当前是否在跑
     bool m_inBackground = false;        // 已切到后台超过 15 秒：停采集，回前台恢复
 };

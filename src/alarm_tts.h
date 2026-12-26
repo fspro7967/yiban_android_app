@@ -1,10 +1,10 @@
 #ifndef ALARMTTS_H
 #define ALARMTTS_H
 
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QList>
-#include <QPair>
 
 class SpeechSynthesizer;
 
@@ -42,17 +42,24 @@ public:
     // 未就绪时任务会排队，就绪后按序补渲染；队列上限见 kMaxQueue。
     void render(qint64 alarmId, const QString &announcement);
 
-    // 某条提醒的播报 WAV 的稳定落盘路径（无论是否已渲染）。
-    // 文件按 occurrenceId 命名：重排时同一 occurrence 覆盖重渲染，
-    // 删除的提醒残留的旧文件由 prune() 统一回收。
-    static QString wavPath(qint64 alarmId);
+    // 某条提醒的播报 WAV 路径（无论是否已渲染）。文件名带文案和音色的指纹：
+    // 改了剂量还没来得及重新合成时，新路径上没有文件，到点退回系统 TTS，
+    // 不会拿旧剂量的录音来念。文件写完才改成正式名字，存在就是完整的。
+    static QString wavPath(qint64 alarmId, const QString &announcement);
 
 signals:
     void readyChanged(bool ready);
     void rendered(qint64 alarmId, const QString &path);
 
 private:
+    struct Item {
+        qint64 id = 0;
+        QString spoken;   // 处理过变调和多音字的文字
+        QString path;
+    };
+
     void pumpNext();
+    void removeOutdated(qint64 alarmId) const;
     void finishCurrent(const QString &path);
     bool writeWav(const QString &path, const QByteArray &pcm, int sampleRate) const;
 
@@ -60,8 +67,9 @@ private:
     bool m_started = false;
     bool m_ready = false;
     bool m_busy = false;
-    qint64 m_currentId = 0;
-    QList<QPair<qint64, QString>> m_queue;   // 待渲染（alarmId, 播报文案）
+    Item m_current;
+    QList<Item> m_queue;                     // 待渲染
+    QHash<qint64, QString> m_wanted;         // 每条提醒现在该用的文件，别的都是过期的
     QByteArray m_pcm;                        // 当前这一条的合成结果（int16 单声道）
 };
 

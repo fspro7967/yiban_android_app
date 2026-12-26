@@ -174,6 +174,30 @@ bool parseDone(const QString &s, Result &out)
     return true;
 }
 
+// 道别整句的样子：前面可以有"好了""算了""我累了"，后面可以带"谢谢你""我去睡了"，可以重复说。
+bool matchesGoodbye(QString s, const QString &core)
+{
+    s.replace(QStringLiteral("啦"), QStringLiteral("了")); // "不聊啦拜拜"
+    const QString lead = QStringLiteral(
+        "(?:好[的了]?|行了?|那|嗯|哎呀?|唉|算了|谢谢[你您]?|" SELF_ "(?:有点儿?)?[累困]了)*");
+    const QString tail = QStringLiteral(
+        "(?:谢谢[你您]?|颐伴|小伴|[你您]?(?:歇着|休息)|[你您]|我?[先去要]*(?:睡觉?|休息|忙)去?了)*");
+    const QRegularExpression re(QStringLiteral("^(?:%1(?:%2))+%3$").arg(lead, core, tail));
+    return s.contains(re);
+}
+
+// 不管刚才在问什么，说了这些就是不想聊了。
+const QString kFarewell = QStringLiteral(
+    "(?:今天|咱们?|[我你您])*先?[不别][想要再]*(?:[跟和][你您])?[聊说]天?了"
+    "|(?:今天)?[就先]*聊?到这[里儿]?了?"
+    "|(?:咱们?)?(?:下次|下回|改天|回头|明天|有空|以后|晚点|[待等一]会儿?)再?聊"
+    "|(?:明天|回头|改天|下次|晚点)见|再见了?|拜拜了?|晚安");
+
+// 问句后面说这些是在回答，不在等回答时才算道别。
+// "今天没什么事了""我就这样"多半是在回话，不算；单说"没事""没有了""谢谢"也不算。
+const QString kNothingElse = QStringLiteral(
+    "没(?:别的|什么|啥)?事儿?了|不用了|(?:今天)?[就先]+这样了?");
+
 } // namespace
 
 Result parse(const QString &text)
@@ -184,9 +208,18 @@ Result parse(const QString &text)
         out.kind = Kind::TodayQuery;
         return out;
     }
+    if (matchesGoodbye(s, kFarewell + QLatin1Char('|') + kNothingElse)) {
+        out.kind = Kind::Goodbye;
+        return out;
+    }
     if (parseWater(s, out) || parseSleep(s, out) || parseActivity(s, out) || parseDone(s, out))
         return out;
     return {};
+}
+
+bool saysFarewell(const QString &text)
+{
+    return matchesGoodbye(clean(text), kFarewell);
 }
 
 Result parseTopic(const QString &text)

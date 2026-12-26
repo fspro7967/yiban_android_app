@@ -12,37 +12,7 @@
 namespace Platform {
 namespace {
 
-// B2-9：Java→C++ 的语音识别结果回调。只保存监听器并负责切回主线程，
-// 不判业务——意图判定在 VoiceIntent，动作在 DeviceVM。
-VoiceResultListener s_voiceListener;
-// AG2：唤醒后"听一句"的结果单独走这里，不和上面的提醒确认抢回调。
-VoiceResultListener s_assistantVoiceListener;
-VoiceResultListener s_assistantVoiceUnavailableListener;
-bool s_voiceForAssistant = false;
 std::function<void()> s_listenStopListener;
-
-void deliverVoiceResult(const QString &text)
-{
-    if (s_voiceForAssistant) {
-        // 一次结果只认一次模式：不管走哪条路，处理完都回落成提醒确认
-        s_voiceForAssistant = false;
-        if (s_assistantVoiceListener)
-            s_assistantVoiceListener(text);
-        return;
-    }
-    if (s_voiceListener)
-        s_voiceListener(text);
-}
-
-void deliverVoiceUnavailable(const QString &reason)
-{
-    if (s_voiceForAssistant && s_assistantVoiceUnavailableListener) {
-        s_voiceForAssistant = false;
-        s_assistantVoiceUnavailableListener(reason);
-        return;
-    }
-    deliverVoiceResult(QString());
-}
 
 #ifdef Q_OS_ANDROID
 constexpr auto kBridge = "com/yiban/elder/YibanPlatform";
@@ -76,31 +46,6 @@ const char *permissionName(Permission p)
 } // namespace
 
 #ifdef Q_OS_ANDROID
-// Java 侧 YibanPlatform.onVoiceResult(String) 的 native 实现。
-// JNI 线程不能碰 QML / 业务状态，统一用 QueuedConnection 切回主线程（接口冻结清单规则 4）。
-extern "C" JNIEXPORT void JNICALL
-Java_com_yiban_elder_YibanPlatform_onVoiceResult(JNIEnv *env, jclass, jstring text)
-{
-    QString result;
-    if (text)
-        result = QJniObject::fromLocalRef(text).toString();
-    QMetaObject::invokeMethod(QCoreApplication::instance(), [result]() {
-        deliverVoiceResult(result);
-    }, Qt::QueuedConnection);
-}
-
-// Java 侧 YibanPlatform.onVoiceUnavailable(String)：系统识别起不来。
-extern "C" JNIEXPORT void JNICALL
-Java_com_yiban_elder_YibanPlatform_onVoiceUnavailable(JNIEnv *, jclass, jstring reason)
-{
-    QString text;
-    if (reason)
-        text = QJniObject::fromLocalRef(reason).toString();
-    QMetaObject::invokeMethod(QCoreApplication::instance(), [text]() {
-        deliverVoiceUnavailable(text);
-    }, Qt::QueuedConnection);
-}
-
 // Android 通知栏「关闭」按钮 → C++（审计第二轮 P2-8）。
 extern "C" JNIEXPORT void JNICALL
 Java_com_yiban_elder_YibanPlatform_onListenStopRequested(JNIEnv *, jclass)
@@ -382,6 +327,15 @@ bool canSpeak()
 #endif
 }
 
+bool isSpeaking()
+{
+#ifdef Q_OS_ANDROID
+    return QJniObject::callStaticMethod<jboolean>(kBridge, "isSpeaking", "()Z");
+#else
+    return false;
+#endif
+}
+
 bool wasSpokenRecently(int withinMs)
 {
 #ifdef Q_OS_ANDROID
@@ -441,80 +395,9 @@ bool chineseVoiceMissing()
 #endif
 }
 
-void setVoiceResultListener(VoiceResultListener listener)
-{
-    s_voiceListener = std::move(listener);
-}
-
-void setAssistantVoiceResultListener(VoiceResultListener listener)
-{
-    s_assistantVoiceListener = std::move(listener);
-}
-
-void setAssistantVoiceUnavailableListener(VoiceResultListener listener)
-{
-    s_assistantVoiceUnavailableListener = std::move(listener);
-}
-
 void setListenStopListener(std::function<void()> listener)
 {
     s_listenStopListener = std::move(listener);
-}
-
-void startVoiceListeningForAssistant(int timeoutMs)
-{
-    s_voiceForAssistant = true;
-#ifdef Q_OS_ANDROID
-    const QJniObject context = activityContext();
-    if (!context.isValid()) {
-        s_voiceForAssistant = false;
-        return;
-    }
-    QJniObject::callStaticMethod<void>(kBridge, "startListeningForAssistant",
-                                       "(Landroid/content/Context;I)V",
-                                       context.object(), jint(timeoutMs));
-#else
-    Q_UNUSED(timeoutMs)
-#endif
-}
-
-bool canListen()
-{
-#ifdef Q_OS_ANDROID
-    if (!hasPermission(Permission::Microphone))
-        return false;
-    const QJniObject context = activityContext();
-    if (!context.isValid())
-        return false;
-    return QJniObject::callStaticMethod<jboolean>(kBridge, "canListen",
-                                                  "(Landroid/content/Context;)Z",
-                                                  context.object());
-#else
-    return false;
-#endif
-}
-
-void startVoiceListening()
-{
-    // 提醒确认路径：确保结果不会误送到 assistant 那个监听器
-    s_voiceForAssistant = false;
-#ifdef Q_OS_ANDROID
-    const QJniObject context = activityContext();
-    if (!context.isValid())
-        return;
-    QJniObject::callStaticMethod<void>(kBridge, "startListening",
-                                       "(Landroid/content/Context;)V", context.object());
-#else
-    // 桌面无麦克风：什么都不做，界面照常可点。
-#endif
-}
-
-void stopVoiceListening()
-{
-    s_voiceForAssistant = false;
-#ifdef Q_OS_ANDROID
-    QJniObject::callStaticMethod<void>(kBridge, "stopListening", "()V");
-#endif
 }
 
 // AG2 · S4：唤醒词采集。Java 侧是 com.yiban.elder.AudioCapture（自己管 AudioRecord、
@@ -614,7 +497,7 @@ QString diagnostics()
 #endif
 }
 
-void notify(int id, const QString &title, const QString &text, bool fullScreen)
+void notify(int id, const QString &title, const QString &text, bool fullScreen, bool quiet)
 {
 #ifdef Q_OS_ANDROID
     const QJniObject context = activityContext();
@@ -625,13 +508,15 @@ void notify(int id, const QString &title, const QString &text, bool fullScreen)
     QJniObject jText = QJniObject::fromString(text);
     QJniObject::callStaticMethod<void>(
         kBridge, "showNotification",
-        "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;Z)V",
-        context.object(), jint(id), jTitle.object(), jText.object(), jboolean(fullScreen));
+        "(Landroid/content/Context;ILjava/lang/String;Ljava/lang/String;ZZ)V",
+        context.object(), jint(id), jTitle.object(), jText.object(), jboolean(fullScreen),
+        jboolean(quiet));
 #else
     Q_UNUSED(id)
     Q_UNUSED(title)
     Q_UNUSED(text)
     Q_UNUSED(fullScreen)
+    Q_UNUSED(quiet)
 #endif
 }
 
@@ -689,6 +574,49 @@ void cancelAlarm(qint64 occurrenceId)
                                        jlong(occurrenceId));
 #else
     Q_UNUSED(occurrenceId)
+#endif
+}
+
+void ringAlarmNow(qint64 occurrenceId, const QString &title, const QString &text,
+                  bool silent, bool speak, const QString &audioPath)
+{
+#ifdef Q_OS_ANDROID
+    const QJniObject context = activityContext();
+    if (!context.isValid())
+        return;
+    QJniObject jTitle = QJniObject::fromString(title);
+    QJniObject jText = QJniObject::fromString(text);
+    QJniObject jAudio = QJniObject::fromString(audioPath);
+    QJniObject::callStaticMethod<void>(
+        kBridge, "ringAlarmNow",
+        "(Landroid/content/Context;JLjava/lang/String;Ljava/lang/String;ZZLjava/lang/String;)V",
+        context.object(), jlong(occurrenceId), jTitle.object(), jText.object(),
+        jboolean(silent), jboolean(speak), jAudio.object());
+#else
+    Q_UNUSED(occurrenceId)
+    Q_UNUSED(title)
+    Q_UNUSED(text)
+    Q_UNUSED(silent)
+    Q_UNUSED(speak)
+    Q_UNUSED(audioPath)
+#endif
+}
+
+void dismissAlarm(qint64 occurrenceId)
+{
+#ifdef Q_OS_ANDROID
+    QJniObject::callStaticMethod<void>(kBridge, "dismissAlarm", "(J)V", jlong(occurrenceId));
+#else
+    Q_UNUSED(occurrenceId)
+#endif
+}
+
+void holdAlarm(bool on)
+{
+#ifdef Q_OS_ANDROID
+    QJniObject::callStaticMethod<void>(kBridge, "holdAlarm", "(Z)V", jboolean(on));
+#else
+    Q_UNUSED(on)
 #endif
 }
 

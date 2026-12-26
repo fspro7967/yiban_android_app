@@ -68,6 +68,10 @@ void PlatformTest::desktopPlatformIsNoop()
     Platform::notify(1, QStringLiteral("标题"), QStringLiteral("正文"), true);
     Platform::cancelNotification(1);
     Platform::cancelAlarm(1);
+    Platform::ringAlarmNow(1, QStringLiteral("吃药"), QStringLiteral("2 片"), false, true, QString());
+    Platform::dismissAlarm(1);
+    Platform::holdAlarm(true);
+    Platform::holdAlarm(false);
     Platform::cancelAllAlarms();
     Platform::exitKiosk();
     Platform::requestPermission(Platform::Permission::Notifications);

@@ -76,6 +76,7 @@ private:
     void pullPlans(bool full = false);
     void onPlanTimer();
     void scheduleUploadRetry();
+    void scheduleAlarmRetry();
     void scheduleRecordRetry();
     void schedulePlanRetry();
     void onPlanReply(int status, const QJsonObject &body);
@@ -94,6 +95,7 @@ private:
     QTimer m_stateTimer;                  // 15s 拉 /state
     QTimer m_planTimer;                   // 60s 拉 /plans
     QTimer m_uploadBackoff;               // 上传失败退避
+    QTimer m_alarmBackoff;                // 呼救告警上传失败退避（单独算，不堵普通事件）
     QTimer m_recordBackoff;               // 记录上传失败退避
     QTimer m_planBackoff;                 // 计划上传失败退避
     QTimer m_companionDebounce;           // 陪伴记录：对话结束后 30s 再传
@@ -122,6 +124,7 @@ private:
     bool m_fullPlansPending = false;      // 全量请求撞上在途增量：回执后补拉
     int m_planTicks = 0;                  // 60s 计时，每 5 次（含首次）拉一次全量
     int m_backoffMs = 0;                  // 下次退避时长；0 = 上传正常
+    int m_alarmBackoffMs = 0;
     int m_recordBackoffMs = 0;
     int m_planBackoffMs = 0;
     bool m_failed = false;                // 最近一轮是否出错（error 态）

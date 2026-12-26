@@ -136,6 +136,8 @@ set(VM_SOURCES
         src/vm/assistant_vm.cpp
         src/vm/local_intent.h
         src/vm/local_intent.cpp
+        src/vm/plan_tools.h
+        src/vm/plan_tools.cpp
         src/vm/voice_vm.h
         src/vm/voice_vm.cpp
         src/voice/voice_engine.h
@@ -143,6 +145,9 @@ set(VM_SOURCES
         # AG2 · S4：呼救词/关键词解析的纯逻辑，桌面单测和 VoiceVM 共用（不依赖 sherpa）
         src/voice/kws_logic.h
         src/voice/kws_logic.cpp
+        # "听一句"的断句逻辑，同样是纯逻辑
+        src/voice/utterance_gate.h
+        src/voice/utterance_gate.cpp
         src/vm/facade_errors.h
         src/comm/app_settings.h
         src/comm/app_settings.cpp
@@ -194,9 +199,14 @@ if(ANDROID)
             src/speechsynthesizer.cpp
             src/alarm_tts.h
             src/alarm_tts.cpp
+            src/voice/tts_text.h
+            src/voice/tts_text.cpp
             # AG2 · S4 唤醒词：sherpa-onnx 的 KeywordSpotter，只在 Android 编
             src/voice/kws_engine.h
             src/voice/kws_engine.cpp
+            # 本机整句识别（听一句、说话确认）
+            src/voice/local_asr.h
+            src/voice/local_asr.cpp
     )
 endif()
 
