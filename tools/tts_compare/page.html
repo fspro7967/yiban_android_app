@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>播报声音试听对比</title>
+<style>
+  :root { --bg:#f7f6f2; --card:#fff; --ink:#23281f; --soft:#5f6959; --line:#dcdfd4; --on:#2f6b4f; --onink:#fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#171a16; --card:#20241e; --ink:#e9ece4; --soft:#a2ab9b; --line:#383e34; --on:#7fc4a0; --onink:#12211a; }
+  }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.6 system-ui,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif }
+  main { max-width:860px; margin:0 auto; padding:32px 16px 64px }
+  h1 { font-size:26px; margin:0 0 4px }
+  h2 { font-size:18px; margin:32px 0 8px; font-weight:600 }
+  p { margin:0; color:var(--soft) }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-top:16px }
+  section > p { color:var(--ink); font-size:18px; margin-bottom:12px }
+  .row { display:grid; grid-template-columns:repeat(auto-fill,minmax(112px,1fr)); gap:8px }
+  .cell { display:flex; border:1px solid var(--line); border-radius:8px; overflow:hidden }
+  button { font:inherit; color:inherit; background:none; border:0; min-height:44px; cursor:pointer }
+  button:focus-visible { outline:3px solid var(--on); outline-offset:-3px }
+  .play { flex:1; font-weight:600; text-align:left; padding:0 12px }
+  .pick { width:44px; border-left:1px solid var(--line); color:var(--soft) }
+  .playing .play, .picked .pick, .main { background:var(--on); color:var(--onink) }
+  .main { border-radius:8px; padding:0 20px; margin-top:24px }
+  .wrap { overflow-x:auto }
+  table { border-collapse:collapse; width:100%; font-size:15px }
+  th,td { text-align:left; padding:8px 12px 8px 0; border-bottom:1px solid var(--line); vertical-align:top }
+  td.n { font-variant-numeric:tabular-nums; white-space:nowrap }
+</style>
+</head>
+<body>
+<main>
+  <h1>播报声音试听对比</h1>
+  <p>点字母播放，每句挑出你觉得最自然的，点它旁边的 ☆。同一个字母始终是同一个声音，全部听完再揭晓。</p>
+  <div id="list"></div>
+  <button class="main" id="reveal">揭晓</button>
+  <div id="result" hidden></div>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const letter = i => String.fromCharCode(65 + i);
+const picks = {}, player = new Audio();
+let current = null;
+
+function stop() {
+  if (current) current.classList.remove("playing");
+  current = null;
+}
+player.onended = stop;
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+DATA.sentences.forEach((s, si) => {
+  const sec = el("section"), row = el("div", null, "row");
+  sec.append(el("p", (si + 1) + ". " + s), row);
+  DATA.voices.forEach((v, vi) => {
+    const clip = v.clips[si];
+    if (!clip) return;
+    const cell = el("div", null, "cell");
+    const play = el("button", "▶ " + letter(vi), "play");
+    const pick = el("button", "☆", "pick");
+    play.setAttribute("aria-label", "第" + (si + 1) + "句，播放声音 " + letter(vi));
+    pick.setAttribute("aria-label", "第" + (si + 1) + "句，选 " + letter(vi) + " 最自然");
+    pick.setAttribute("aria-pressed", "false");
+    play.onclick = () => {
+      const same = current === cell;
+      player.pause();
+      stop();
+      if (same) return;
+      current = cell;
+      cell.classList.add("playing");
+      player.src = clip.src;
+      player.play().catch(() => {});
+    };
+    pick.onclick = () => {
+      picks[si] = vi;
+      row.querySelectorAll(".cell").forEach(c => {
+        const on = c === cell, b = c.querySelector(".pick");
+        c.classList.toggle("picked", on);
+        b.textContent = on ? "★" : "☆";
+        b.setAttribute("aria-pressed", on);
+      });
+      if (!document.getElementById("result").hidden) reveal();
+    };
+    cell.append(play, pick);
+    row.append(cell);
+  });
+  document.getElementById("list").append(sec);
+});
+
+function table(head, rows) {
+  const wrap = el("div", null, "wrap"), t = el("table"), h = el("tr");
+  head.forEach(x => h.append(el("th", x)));
+  t.append(h);
+  rows.forEach(r => {
+    const tr = el("tr");
+    r.forEach((x, i) => tr.append(el("td", x, i && /^[\d.]+( |$)/.test(x) ? "n" : "")));
+    t.append(tr);
+  });
+  wrap.append(t);
+  return wrap;
+}
+
+function reveal() {
+  const box = document.getElementById("result");
+  box.hidden = false;
+  box.textContent = "";
+  box.append(el("h2", "各字母是谁"), table(["", "声音", "你选了几句", "采样率", "说 1 秒话要合成多久"],
+    DATA.voices.map((v, i) => {
+      const c = Object.values(v.clips);
+      const ms = c.reduce((a, x) => a + x.ms, 0), sec = c.reduce((a, x) => a + x.sec, 0);
+      return [letter(i), v.name, String(Object.values(picks).filter(p => p === i).length),
+              v.rate / 1000 + " kHz", (ms / 1000 / sec).toFixed(2) + " 秒"];
+    })));
+  box.append(el("h2", "识别模型听写成了什么"),
+    el("p", "把合成的声音交给 App 的语音识别再听写一遍。和原句不同的地方可能念糊了，也可能是识别自己听错，以耳朵为准。"));
+  DATA.sentences.forEach((s, si) => box.append(el("h2", s), table(["", "听写"],
+    DATA.voices.map((v, i) => [letter(i), v.clips[si] ? v.clips[si].asr : "没有生成"]))));
+}
+document.getElementById("reveal").onclick = () => {
+  reveal();
+  document.getElementById("result").scrollIntoView({ behavior: "smooth" });
+};
+</script>
+</body>
+</html>
